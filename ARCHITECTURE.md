@@ -36,3 +36,53 @@ Assim, os componentes são separados pelas etapas do fluxo reativo e respetivos 
 | **Triagem IA (Sandbox)** | `servico-triagem` | Componente isolado com vista local CQRS (últimos 4 períodos por telhado/rua e relatos). Classifica anomalias sequencialmente via interface de LLM (com *fallback* determinístico). | `producao.medida`<br>`relato.recebido`<br>`producao.anomala` | `anomalia.classificada` |
 | **Consumidor de Avisos** | `consumidor-avisos` | Fila dedicada para emitir notificações destinadas aos moradores da comunidade na consola quando o estado de excedente muda. | `excedente.iniciado`<br>`excedente.terminado` | *(Nenhum — consumidor terminal)* |
 | **Consumidor de Painel** | `consumidor-painel` | Fila dedicada para atualizar o estado público do painel informativo da cooperativa na consola de forma independente dos avisos. | `excedente.iniciado`<br>`excedente.terminado`<br>`saldo.calculado` | *(Nenhum — consumidor terminal)* |
+
+## 2. Eventos
+
+### 2.1 Topologia de Mensagens no Broker
+
+Todos os eventos são publicados em formato JSON UTF-8 numa única *exchange* durável do tipo `topic` no RabbitMQ (ex.: `bairro_solar.events`), utilizando o próprio nome do evento no passado como *routing key*. Cada consumidor independente declara a sua própria fila durável e estabelece *bindings* apenas para as *routing keys* que subscreve, garantindo que eventos com múltiplos interessados (como `excedente.iniciado` ou `producao.medida`) são entregues de forma isolada a cada fila.
+
+---
+
+### 2.2 Catálogo de Eventos
+
+| Evento (*Routing Key*) | Produtor | Consumidores | Conteúdo (*Payload* JSON) |
+| :--- | :--- | :--- | :--- |
+| `consumo.medido` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `event_id`, `casa_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
+| `producao.medida` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`)<br>`Triagem IA` (`servico-triagem`) | `event_id`, `telhado_id`, `rua_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
+| `relato.recebido` | `Simulador` | `Triagem IA` (`servico-triagem`) | `event_id`, `relato_id`, `telhado_id`, `membro_id`, `texto`, `timestamp_relato` |
+| `periodo.encerrado` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`) | `event_id`, `periodo`, `timestamp_fecho` |
+| `saldo.calculado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `producao_total_kw`, `consumo_total_kw`, `saldo_kw` |
+| `excedente.iniciado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `saldo_kw`, `timestamp` |
+| `excedente.terminado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `saldo_kw`, `timestamp` |
+| `producao.anomala` | `Detetor de Anomalias` (`servico-operacional`) | `Triagem IA` (`servico-triagem`) | `event_id`, `telhado_id`, `rua_id`, `periodo`, `producao_telhado_kw`, `media_vizinhos_kw`, `num_vizinhos`, `desvio_percentual` |
+| `anomalia.classificada` | `Triagem IA` (`servico-triagem`) | `Executor de Ações` (`servico-operacional`) | `event_id`, `telhado_id`, `periodo`, `causa` (`"sombra"` \| `"sujidade"` \| `"avaria"`), `justificacao`, `origem_classificacao` (`"ia"` \| `"fallback"`) |
+
+---
+
+### 2.3 Garantias de Entrega: Como Evitar Perda de Mensagens
+
+Para impedir a perda de eventos em caso de reinício, lentidão ou falha temporária de qualquer serviço (incluindo o *broker* ou o serviço de triagem IA):
+
+1. **Durabilidade no Broker:** A *exchange* (`bairro_solar.events`) e todas as filas de consumo são declaradas com `durable=True`, e as mensagens são publicadas com `delivery_mode=2` (persistentes em disco pelo RabbitMQ).
+2. **Confirmações de Publicação (*Publisher Confirms*):** Os produtores ativam o modo `confirm_delivery`, garantindo que só consideram um evento emitido após confirmação de persistência pelo RabbitMQ.
+3. **Confirmação Manual após Persistência Local (*Manual ACK*):** Os consumidores desativam o `auto_ack` e invocam `basic_ack` **apenas depois** de concluírem com sucesso a transação de escrita na sua base de dados SQLite local (ou publicação do evento derivado). Se um consumidor falhar antes do `commit`, o RabbitMQ mantém a mensagem na fila e reentrega-a automaticamente quando o consumidor recuperar.
+4. **Reconexão Resiliente no Arranque:** Todos os serviços implementam *retry* com *backoff* exponencial na ligação inicial ao host `broker` para tolerar o tempo de arranque do RabbitMQ no `docker-compose`.
+
+---
+
+### 2.4 Idempotência e Ordem Temporal: Como Evitar Duplicados e Leituras Atrasadas
+
+Como os gateways de prédio reenviam leituras quando a rede móvel recupera e o RabbitMQ opera com semântica *at-least-once* (podendo reentregar mensagens em caso de falha de *ack*), todos os consumidores são desenhados como **consumidores idempotentes**:
+
+1. **Deduplicação de Telemetria por Chave Natural Composta:**
+   * Na base de dados do `servico-operacional`, as tabelas de consumo e produção impõem uma restrição `UNIQUE(casa_id, periodo)` e `UNIQUE(telhado_id, periodo)` respetivamente (e na vista CQRS do `servico-triagem`, `UNIQUE(telhado_id, periodo)`).
+   * Ao receber um reenvio do gateway ou uma reentrega do broker para a mesma origem e período, o `INSERT OR IGNORE` deteta o conflito de chave única, descarta o duplicado sem alterar os totais e envia `basic_ack` ao RabbitMQ.
+2. **Deduplicação de Eventos de Domínio por `event_id`:**
+   * Eventos não periódicos ou de transição (`relato.recebido`, `periodo.encerrado`, `producao.anomala`, `anomalia.classificada`, `excedente.iniciado`, `excedente.terminado`) incluem um identificador único (`event_id`). Cada consumidor regista os `event_id` já processados numa tabela `processed_events(event_id PRIMARY KEY)` dentro da mesma transação SQLite da lógica de negócio, tornando o reprocessamento um *no-op* seguro.
+3. **Tratamento de Leituras Atrasadas (Fecho de Período):**
+   * O `servico-operacional` mantém uma tabela `periodos_fechados(periodo PRIMARY KEY)`. Quando `periodo.encerrado` é processado, o período é marcado como fechado antes do cálculo do saldo e da deteção de anomalias.
+   * Qualquer `consumo.medido` ou `producao.medida` referente a um período já presente em `periodos_fechados` é gravado apenas numa tabela `leituras_atrasadas_auditoria` (para fins de auditoria) e nunca entra em recálculos retroativos do saldo já publicado.
+4. **Controlo de Concorrência na Triagem IA (`prefetch_count=1`):**
+   * O `servico-triagem` configura `basic_qos(prefetch_count=1)` na sua fila de `producao.anomala`, garantindo que processa rigorosamente uma anomalia de cada vez de forma sequencial para respeitar os limites de taxa (*rate limits*) das APIs gratuitas de LLM.
