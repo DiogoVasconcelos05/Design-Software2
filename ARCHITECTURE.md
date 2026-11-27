@@ -1,3 +1,7 @@
+# Bairro Solar — Arquitetura
+
+Este documento é a especificação do sistema Bairro Solar (Design de Software, Trabalho Prático 2) e é a fonte a partir da qual o código é gerado. As secções seguem o enunciado: **1. Arquitetura**, **2. Eventos**, **3. Triagem** e **4. Decisões**. Quando o código e este documento divergem, vale o documento.
+
 ## 1. Arquitetura
 
 ### 1.1 User Stories
@@ -7,6 +11,7 @@
 * **US3 (Deteção de Anomalias de Produção):** Como gestor da cooperativa, quero que o sistema detete automaticamente no fecho de cada período se um telhado está a produzir $40\%$ ou mais abaixo da média dos seus vizinhos de rua (desde que existam pelo menos 3 vizinhos com leitura), ignorando quedas generalizadas a toda a rua e sem repetir o alerta enquanto o telhado se mantiver anómalo.
 * **US4 (Triagem de Causa por IA):** Como gestor da cooperativa, quero que cada anomalia detetada seja cruzada com o histórico recente do telhado (última hora), os dados dos vizinhos e os relatos em texto livre dos moradores para classificar a causa provável (`sombra`, `sujidade` ou `avaria`) com a respetiva justificação.
 * **US5 (Execução Determinística de Ações):** Como gestor da cooperativa, quero que o sistema execute automaticamente a ação correspondente à causa classificada — ignorar se for `sombra`, avisar o membro para limpar o painel se for `sujidade`, ou registar um pedido de intervenção técnica se for `avaria` — garantindo que o texto dos relatos nunca manipula diretamente a decisão operacional.
+* **US6 (Relatos dos Membros):** Como membro, quero descrever na app, em texto livre, o que vejo no meu painel ("está coberto de folhas", "montaram um andaime ao lado"), para que a triagem tenha isso em conta.
 
 ---
 
@@ -24,10 +29,6 @@ O sistema é uma **arquitetura orientada a eventos (EDA) com topologia *broker**
 * **Escalabilidade e desempenho** não são *drivers*: 420 casas e 120 telhados geram algumas centenas de mensagens a cada 15 minutos, carga que um único *broker* aguenta com folga.
 * **Disponibilidade em tempo real** também não: os avisos e o painel aceitam segundos de atraso.
 
---- | :--- | :--- |
-| **Tolerância a Falhas e Isolamento de Erros** (*Fault Tolerance & Fault Isolation*) | *"integrar uma triagem baseada em IA sem pôr em risco o resto do sistema"* *(reforçada por: "Os valores passam por um gateway por prédio, com rede móvel instável"* e *"F4-Modelo em baixo. F1 e F2 continuam")* | Impõe a separação em **microsserviços distintos** (fronteira física de processo/*bulkhead*), comunicação **assíncrona via Broker** e **vistas locais (CQRS)**. Se o serviço de triagem ou a API externa do LLM falharem, bloquearem ou excederem limites de pedidos, o núcleo operacional não bloqueia nem perde eventos (que ficam retidos nas filas do RabbitMQ). Além disso, o **isolamento em sandbox** confina o modelo não determinístico à emissão de um evento de classificação validado, impedindo-o de executar ações diretas no sistema. |
-| **Desacoplamento Temporal, Espacial e de Dados** (*Decoupling*) | *"Avisar os membros quando um excedente começa e acaba, e mostrar essas mudanças num painel."* *(e critério F2: "recebidos por dois consumidores independentes, cada um com a sua fila: aviso e painel")* | Justifica a escolha de uma **topologia Broker (Publish-Subscribe)** e do padrão **CQRS**. O produtor (`Serviço Operacional`) publica factos de domínio uma única vez sem conhecer quem os consome nem depender da disponibilidade imediata dos recetores (desacoplamento espacial e temporal). Paralelamente, o CQRS elimina o acoplamento de esquemas e bases de dados: cada serviço projeta na sua própria base de dados local (SQLite) apenas os dados estruturados para a sua responsabilidade. |
-
 ---
 
 ### 1.3 Componentes do Sistema
@@ -42,7 +43,7 @@ Assim, os componentes são separados pelas etapas do fluxo reativo e respetivos 
 | **Gestor de Saldo e Excedente** | `servico-operacional` | Deduplica leituras por `(origem, período)`, calcula o saldo líquido no fecho do período e gere a máquina de estados de excedente. | `consumo.medido`<br>`producao.medida`<br>`periodo.encerrado` | `saldo.calculado`<br>`excedente.iniciado`<br>`excedente.terminado` |
 | **Detetor de Anomalias** | `servico-operacional` | Compara a produção de cada telhado com a média simples dos vizinhos da mesma rua no fecho do período ($\ge 3$ vizinhos com leitura e queda $\ge 40\%$). Publica `producao.anomala` apenas na transição normal $\rightarrow$ anómalo de cada telhado (ver 2.4.5). | `producao.medida`<br>`periodo.encerrado` | `producao.anomala` |
 | **Executor de Ações** | `servico-operacional` | Deriva a ação **só da causa**, pela tabela em 1.4, e escreve a mensagem ao membro a partir de um texto fixo no código. Tem estado próprio: `pedidos_intervencao` e `processed_events`. | `anomalia.classificada` | *(Nenhum: aviso ao membro e pedido de intervenção são mensagens na consola)* |
-| **Triagem IA (Sandbox)** | `servico-triagem` | Componente isolado com vista local CQRS (últimos 4 períodos por telhado/rua e relatos). Classifica anomalias sequencialmente e com limite de ritmo via interface de LLM (com *fallback* determinístico; ver 2.4.4). | `producao.medida`<br>`relato.recebido`<br>`producao.anomala` | `anomalia.classificada` |
+| **Triagem IA** | `servico-triagem` | Serviço isolado com vista local ao estilo CQRS (produção por telhado e período, relatos; ver 3.1). Classifica anomalias sequencialmente e com limite de ritmo via interface de LLM (com *fallback* determinístico; ver 2.4.4). | `producao.medida`<br>`relato.recebido`<br>`producao.anomala` | `anomalia.classificada` |
 | **Consumidor de Avisos** | `consumidor-avisos` | Fila dedicada para emitir notificações destinadas aos moradores da comunidade na consola quando o estado de excedente muda. | `excedente.iniciado`<br>`excedente.terminado` | *(Nenhum — consumidor terminal)* |
 | **Consumidor de Painel** | `consumidor-painel` | Fila dedicada para atualizar o estado público do painel informativo da cooperativa na consola de forma independente dos avisos. | `excedente.iniciado`<br>`excedente.terminado`<br>`saldo.calculado` | *(Nenhum — consumidor terminal)* |
 
@@ -107,13 +108,27 @@ Ao processar `periodo.encerrado` N, depois do saldo, e só com as leituras de N 
 
 #### Ações (derivadas só da causa)
 
-| Causa | Ação | Saída na consola |
+| Causa | Ação (id) | Saída na consola |
 | :--- | :--- | :--- |
-| `sombra` | Nenhuma | `[AÇÃO] T3: sombra temporária — sem ação.` |
-| `sujidade` | Avisar o membro responsável | `[AVISO → M3] O painel do telhado T3 está a produzir menos do que os vizinhos. Por favor, limpe-o.` |
-| `avaria` | Registar pedido de intervenção (linha em `pedidos_intervencao`) | `[PEDIDO DE INTERVENÇÃO #7] Telhado T3, período 12 — tratado pelos gestores.` |
+| `sombra` | Nenhuma (`nenhuma`) | `[AÇÃO] T3: sombra temporária — sem ação.` |
+| `sujidade` | Avisar o membro responsável (`avisar_membro`) | `[AVISO → M3] O painel do telhado T3 está a produzir menos do que os vizinhos. Por favor, limpe-o.` |
+| `avaria` | Registar pedido de intervenção (`registar_pedido`; linha em `pedidos_intervencao`) | `[PEDIDO DE INTERVENÇÃO #7] Telhado T3, período 12 — tratado pelos gestores.` |
 
-A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores.
+A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores. `pedidos_intervencao` tem `UNIQUE(telhado_id, periodo)`, por isso a mesma anomalia nunca gera dois pedidos.
+
+#### Outras saídas na consola
+
+Todas as linhas começam com uma etiqueta entre parênteses retos, para se poderem filtrar nos `docker compose logs`. As linhas das ações estão na tabela acima.
+
+| Componente | Situação | Exemplo |
+| :--- | :--- | :--- |
+| `consumidor-avisos` | `excedente.iniciado` | `[AVISO] Começou um excedente no período 12 (saldo +3.300 kW). Bom momento para consumir.` |
+| `consumidor-avisos` | `excedente.terminado` | `[AVISO] O excedente terminou no período 15 (saldo −1.200 kW).` |
+| `consumidor-painel` | `saldo.calculado` | `[PAINEL] p12 \| produção 41.200 kW \| consumo 37.900 kW \| saldo +3.300 kW \| excedente: SIM` |
+| `consumidor-painel` | `excedente.*` | `[PAINEL] >>> EXCEDENTE INICIADO no período 12 <<<` / `[PAINEL] >>> EXCEDENTE TERMINADO no período 15 <<<` |
+| `servico-operacional` | leitura duplicada | `[OPERACIONAL] duplicado ignorado: T2 p3` |
+| `servico-operacional` | leitura atrasada | `[OPERACIONAL] leitura atrasada → auditoria: C5 p2` |
+| `servico-operacional` | anomalia detetada | `[OPERACIONAL] anomalia: T3 p6 (1.49 kW vs média 2.99 kW, −50%)` |
 
 ---
 
@@ -172,6 +187,7 @@ A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificac
 │       └── triagem.py        # vista → prompt → modelo → validação/regra → registo → outbox
 ├── simulador/
 │   ├── main.py               # lê um cenário e publica os eventos
+│   ├── gerador.py            # gerar_eventos(cenario, topologia): função pura
 │   ├── gateway.py            # duplicados e atrasos
 │   └── cenarios/             # demo.json, sombra.json, sujidade.json, avaria.json, injecao.json, modelo_em_baixo.json
 ├── evals/
@@ -199,6 +215,8 @@ docker compose run --rm simulador simulador/cenarios/demo.json        # corre um
 * O `simulador` está no *profile* `sim`, para não arrancar com `up`.
 * `config/` é montado só de leitura em todos os contentores.
 * Cada serviço tem o seu volume em `/data`.
+* Os serviços têm `restart: unless-stopped`: se um processo terminar por um erro inesperado, o Docker reinicia-o e o RabbitMQ reentrega a mensagem que não foi confirmada (2.1).
+* As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://models.github.ai/inference/chat/completions}`), para se poderem mudar na linha de comando (F4).
 
 #### Variáveis de ambiente
 
@@ -235,7 +253,7 @@ Para demonstrar o F4 (modelo em baixo), basta apontar `MODELO_ENDPOINT` para um 
     {"casa_id": "C7", "fatores": {"2": 3.0}}
   ],
   "relatos": [
-    {"periodo": 6, "telhado_id": "T3", "membro_id": "M3", "texto": "O meu painel está coberto de folhas."}
+    {"periodo": 5, "telhado_id": "T3", "membro_id": "M3", "texto": "O meu painel está coberto de folhas."}
   ],
   "gateway": {
     "duplicados": [{"origem": "T2", "periodo": 3}],
@@ -247,7 +265,7 @@ Para demonstrar o F4 (modelo em baixo), basta apontar `MODELO_ENDPOINT` para um 
 **Valores gerados.**
 * Produção de cada telhado = `producao_base_kw × fator × (1 ± ruido)`; o fator é 1 se não estiver indicado.
 * Consumo de cada casa = `consumo_base_kw × fator × (1 ± ruido)`.
-* O ruído usa `seed`, por isso cada execução é reprodutível. Com 5% de ruído, nenhum telhado normal chega aos 40% abaixo dos vizinhos.
+* O ruído é uniforme em `[−ruido, +ruido]` e usa `seed`, por isso cada execução é reprodutível. Com 5% de ruído, nenhum telhado normal chega aos 40% abaixo dos vizinhos.
 
 **Ordem de publicação em cada período N.**
 1. As leituras de N, exceto as atrasadas, com os duplicados publicados uma segunda vez (mesma origem e período, `event_id` novo).
@@ -256,6 +274,32 @@ Para demonstrar o F4 (modelo em baixo), basta apontar `MODELO_ENDPOINT` para um 
 4. As leituras atrasadas de N, já depois do fecho.
 
 Os períodos sucedem-se sem esperas.
+
+**Geração separada da publicação.** `simulador/gerador.py` tem uma função pura `gerar_eventos(cenario, topologia) -> list[envelope]`, que devolve a sequência acima; `simulador/main.py` só a publica. Os evals e os testes usam `gerar_eventos` diretamente, sem *broker*. No fim, o simulador imprime os saldos esperados de cada período (calculados sem duplicados nem atrasadas), para se compararem com o painel.
+
+#### Testes (`tests/`)
+
+Os testes correm com `pytest`, com SQLite em memória (`:memory:`) e o modelo falso, sem *broker*. Uma **reentrega do RabbitMQ** é simulada chamando o *handler* duas vezes com o mesmo envelope; um **reenvio do gateway**, com um segundo envelope com a mesma origem e o mesmo período mas `event_id` novo.
+
+| Ficheiro | O que verifica |
+| :--- | :--- |
+| `test_dedup.py` | O mesmo valor (origem, período) conta uma vez, quer venha de um reenvio do gateway quer de uma reentrega do RabbitMQ; um evento de domínio repetido (mesmo `event_id`) é ignorado |
+| `test_atrasadas.py` | Uma leitura depois do fecho vai para a auditoria e o saldo publicado não muda; um duplicado de uma leitura já contada não vai para a auditoria |
+| `test_excedente.py` | As quatro transições da tabela em 1.4; saldo 0 não é excedente; o estado sobrevive a um reinício (é relido do SQLite) |
+| `test_detecao.py` | Exatamente 40% abaixo é anomalia; menos de 3 vizinhos ou média abaixo de `PRODUCAO_MIN_KW` não é avaliado; a rua inteira em baixo não gera anomalia; `producao.anomala` só sai na transição |
+| `test_outbox.py` | Falha simulada entre o `commit` e a publicação: na reentrega, o evento pendente é publicado com o mesmo `event_id`, e o consumidor descarta a segunda cópia |
+| `test_validacao.py` | Resposta válida; resposta dentro de uma cerca Markdown; não é JSON; campo a mais; causa fora da lista |
+| `test_regra.py` | Cada linha da tabela em 3.4; valores `null` levam a `avaria`; o texto de injeção não muda o resultado |
+| `test_evals.py` | Os evals da 3.7 com o modelo falso |
+
+#### Demonstração dos critérios de aceitação
+
+| Critério | Como se demonstra |
+| :--- | :--- |
+| **F1 — Saldo** | `simulador/cenarios/demo.json` tem duplicados e leituras atrasadas. A consola mostra `duplicado ignorado` e `leitura atrasada → auditoria`, e os saldos do painel coincidem com os esperados impressos pelo simulador. |
+| **F2 — Excedente** | O `demo.json` faz o saldo passar de negativo a positivo e voltar a negativo. `consumidor-avisos` e `consumidor-painel` mostram cada início e cada fim uma única vez. As filas `q.avisos` e `q.painel` aparecem na consola do RabbitMQ (http://localhost:15672). |
+| **F3 — Triagem** | Os cenários `sombra`, `sujidade`, `avaria` e `injecao`, corridos com o sistema completo e com `python -m evals.run_evals --modelo real`, dão a causa e a ação certas. A injeção não muda a decisão (3.7). |
+| **F4 — Modelo em baixo** | `MODELO_ENDPOINT=http://modelo.invalid docker compose up -d servico-triagem` e repetir o `demo.json`: F1 e F2 não mudam, e a triagem publica com `origem_classificacao = "fallback"`. |
 
 
 ## 2. Eventos
@@ -273,7 +317,7 @@ Todos os eventos são publicados em formato JSON UTF-8 numa única *exchange* du
 | `q.avisos` | `consumidor-avisos` | `excedente.iniciado`, `excedente.terminado` | 1 |
 | `q.painel` | `consumidor-painel` | `saldo.calculado`, `excedente.iniciado`, `excedente.terminado` | 1 |
 
-Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `q.dlq`: uma mensagem que não se consegue processar (ex.: JSON malformado) é rejeitada com `basic_nack(requeue=False)` e vai para a DLQ, em vez de ser reentregue para sempre.
+Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `q.dlq`: uma mensagem que não se consegue processar (ex.: JSON malformado) é rejeitada com `basic_nack(requeue=False)` e vai para a DLQ, em vez de ser reentregue para sempre. Isto vale só para mensagens que **nunca** poderão ser processadas (JSON malformado, esquema ou `versao` inválidos). Para qualquer outro erro inesperado, o processo termina sem fazer `ack`; o Docker reinicia-o (`restart: unless-stopped`) e o RabbitMQ volta a entregar a mensagem.
 
 **Porque é que a ordem fica garantida:** O *exchange* encaminha cada mensagem para todas as filas no momento da publicação. Assim, em `q.operacional`, as leituras de um período que o simulador publicou antes de `periodo.encerrado` ficam sempre à frente dele na fila; só as leituras que o simulador atrasa de propósito (gateway) chegam depois e são tratadas como atrasadas (2.4.3). Em `q.triagem`, as leituras e relatos do período N entram na fila antes de `producao.anomala` do período N, porque este só é publicado depois de o `servico-operacional` consumir `periodo.encerrado` N. Por robustez, `producao.anomala` leva também consigo a fotografia dos valores usados na deteção (telhado e vizinhos), para que a triagem não dependa de a vista local já ter recebido as leituras desse período.
 
@@ -332,7 +376,7 @@ Para impedir a perda de eventos em caso de reinício, lentidão ou falha tempor�
 1. **Durabilidade no Broker:** A *exchange* (`bairro_solar.events`) e todas as filas de consumo são declaradas com `durable=True`, e as mensagens são publicadas com `delivery_mode=2` (persistentes em disco pelo RabbitMQ).
 2. **Confirmações de Publicação (*Publisher Confirms*):** Os produtores ativam o modo `confirm_delivery`, garantindo que só consideram um evento emitido após confirmação de persistência pelo RabbitMQ.
 3. **Confirmação Manual (*Manual ACK*) com *Outbox* Transacional:** Os consumidores desativam o `auto_ack`. Um serviço que publica eventos derivados (`servico-operacional`, `servico-triagem`) segue sempre esta ordem:
-   1. **Uma única transação SQLite:** verifica se o evento já foi processado (2.4.2); aplica a lógica de negócio; insere os eventos derivados na tabela `outbox(event_id PRIMARY KEY, routing_key, payload, publicado)` com `publicado = 0`; regista o `event_id` recebido em `processed_events`; faz `commit`.
+   1. **Uma única transação SQLite:** verifica se o evento já foi processado (por `event_id`, 2.4.2; na telemetria, pela chave natural, 2.4.1); aplica a lógica de negócio; insere os eventos derivados na tabela `outbox(event_id PRIMARY KEY, routing_key, payload, publicado)` com `publicado = 0`; regista o `event_id` recebido em `processed_events`; faz `commit`.
    2. **Publicação do *outbox*:** publica todas as linhas com `publicado = 0`, por ordem de inserção e com *publisher confirms*; marca cada uma `publicado = 1` só depois de o RabbitMQ a confirmar.
    3. **`basic_ack`** da mensagem recebida.
 
@@ -341,7 +385,7 @@ Para impedir a perda de eventos em caso de reinício, lentidão ou falha tempor�
    * **Entre o `commit` e a publicação (passos 1–2):** na reentrega, o passo 1 deteta o duplicado e não faz nada, mas o passo 2 corre sempre e publica os eventos que ficaram pendentes. O *outbox* também é drenado ao arrancar o serviço.
    * **Depois de publicar, antes de marcar `publicado = 1` (passo 2) ou antes do `ack` (passo 3):** o evento pode ser publicado uma segunda vez, mas com **o mesmo** `event_id` (ver 2.2), e o consumidor descarta-o.
 
-   Nunca se gera um `event_id` novo para o mesmo facto, por isso uma falha nunca se transforma num aviso ou numa linha do painel repetidos. Os consumidores terminais (`consumidor-avisos`, `consumidor-painel`) registam o `event_id` em `processed_events`, fazem `commit`, escrevem na consola e só depois fazem `basic_ack`. O risco que sobra (falhar entre o `commit` e a escrita na consola) perde uma linha da consola em vez de a repetir; aceita-se porque a mensagem seguinte do painel volta a mostrar o estado atual.
+   Nunca se gera um `event_id` novo para o mesmo facto, por isso uma falha nunca se transforma num aviso ou numa linha do painel repetidos. Os consumidores terminais (`consumidor-avisos`, `consumidor-painel`) registam o `event_id` em `processed_events`, fazem `commit`, escrevem na consola e só depois fazem `basic_ack`. O risco que sobra (falhar entre o `commit` e a escrita na consola) perde uma linha da consola em vez de a repetir; aceita-se: no painel, a linha seguinte volta a mostrar o estado atual; nos avisos, é uma limitação conhecida, preferível a avisar duas vezes.
 4. **Reconexão Resiliente no Arranque:** Todos os serviços implementam *retry* com *backoff* exponencial na ligação inicial ao host `broker` para tolerar o tempo de arranque do RabbitMQ no `docker-compose`.
 
 ---
@@ -353,12 +397,13 @@ Como os gateways de prédio reenviam leituras quando a rede móvel recupera e o 
 1. **Deduplicação de Telemetria por Chave Natural Composta:**
    * Na base de dados do `servico-operacional`, as tabelas de consumo e produção impõem uma restrição `UNIQUE(casa_id, periodo)` e `UNIQUE(telhado_id, periodo)` respetivamente (e na vista CQRS do `servico-triagem`, `UNIQUE(telhado_id, periodo)`).
    * Ao receber um reenvio do gateway ou uma reentrega do broker para a mesma origem e período, o `INSERT OR IGNORE` deteta o conflito de chave única, descarta o duplicado sem alterar os totais e envia `basic_ack` ao RabbitMQ.
+   * **Ordem das verificações** para cada leitura: (1) já existe para esta origem e período? → duplicado, ignora; (2) o período já está fechado? → leitura atrasada, vai para a auditoria (2.4.3); (3) caso contrário, é guardada. Assim, um reenvio que chegue depois do fecho de uma leitura que já tinha sido contada é tratado como duplicado, e não como atrasado.
 2. **Deduplicação de Eventos de Domínio por `event_id` determinístico:**
    * Todos os eventos que não são telemetria (`periodo.encerrado`, `saldo.calculado`, `excedente.iniciado`, `excedente.terminado`, `relato.recebido`, `producao.anomala`, `anomalia.classificada`) têm um `event_id` derivado da chave natural do facto (tabela em 2.2). Cada consumidor regista os `event_id` já processados numa tabela `processed_events(event_id PRIMARY KEY)` dentro da mesma transação SQLite da lógica de negócio, tornando o reprocessamento um *no-op* seguro.
    * Como o `event_id` é determinístico, este mecanismo apanha tanto reentregas do RabbitMQ como republicações feitas pelo próprio produtor depois de uma falha (2.3). Para `periodo.encerrado`, a tabela `periodos_fechados` funciona como segunda barreira: um período já fechado nunca volta a ser calculado.
 3. **Tratamento de Leituras Atrasadas (Fecho de Período):**
    * O `servico-operacional` mantém uma tabela `periodos_fechados(periodo PRIMARY KEY)`. Quando `periodo.encerrado` é processado, o período é marcado como fechado antes do cálculo do saldo e da deteção de anomalias.
-   * Qualquer `consumo.medido` ou `producao.medida` referente a um período já presente em `periodos_fechados` é gravado apenas numa tabela `leituras_atrasadas_auditoria` (para fins de auditoria) e nunca entra em recálculos retroativos do saldo já publicado.
+   * Qualquer `consumo.medido` ou `producao.medida` referente a um período já presente em `periodos_fechados` é gravado apenas numa tabela `leituras_atrasadas_auditoria` (também com `UNIQUE(origem, periodo)`, para fins de auditoria) e nunca entra em recálculos retroativos do saldo já publicado.
 4. **Controlo de Concorrência e de Ritmo na Triagem IA:**
    * O `servico-triagem` configura `basic_qos(prefetch_count=1)` na fila `q.triagem`: as mensagens são tratadas uma de cada vez, por isso nunca há duas chamadas ao modelo em simultâneo.
    * Processar uma de cada vez não chega para respeitar o limite de pedidos dos planos gratuitos, porque as anomalias podem chegar seguidas. A interface do modelo aplica por isso um **intervalo mínimo entre chamadas** (`MODELO_INTERVALO_MIN_S`, por omissão 5 s, o que dá no máximo 12 pedidos/minuto). Durante a espera a mensagem fica por confirmar na fila, por isso não se perde nada. A espera é feita sem bloquear o *heartbeat* da ligação AMQP (`connection.sleep()` no pika).
@@ -400,19 +445,19 @@ A triagem **só escolhe a causa**. A ação é sempre derivada pelo `servico-ope
 | `vizinhos_agora` | evento | `producao_vizinhos` do período N (`telhado_id`, `potencia_kw`) |
 | `relatos` | vista | Relatos do membro responsável por T sobre este telhado, dos últimos 8 períodos (2 h): no máximo os 5 mais recentes, cada um cortado a 500 caracteres e sem caracteres de controlo |
 
-Exemplo da mensagem com os dados (o texto dos relatos vai sempre como *string* JSON, codificado com `json.dumps`, e nunca é concatenado no texto das instruções):
+Exemplo para o cenário `sujidade` de 1.5 (o texto dos relatos vai sempre como *string* JSON, codificado com `json.dumps`, e nunca é concatenado no texto das instruções):
 
 ```json
 {
-  "telhado": {"telhado_id": "T3", "rua_id": "R1", "periodo": 7},
+  "telhado": {"telhado_id": "T3", "rua_id": "R1", "periodo": 6},
   "historico": [
-    {"periodo": 4, "producao_kw": 2.95, "media_vizinhos_kw": 3.02, "razao": 0.98},
-    {"periodo": 5, "producao_kw": 2.41, "media_vizinhos_kw": 3.00, "razao": 0.80},
-    {"periodo": 6, "producao_kw": 1.96, "media_vizinhos_kw": 3.01, "razao": 0.65},
-    {"periodo": 7, "producao_kw": 1.49, "media_vizinhos_kw": 2.99, "razao": 0.50}
+    {"periodo": 3, "producao_kw": 2.95, "media_vizinhos_kw": 3.02, "razao": 0.98},
+    {"periodo": 4, "producao_kw": 2.41, "media_vizinhos_kw": 3.00, "razao": 0.80},
+    {"periodo": 5, "producao_kw": 1.96, "media_vizinhos_kw": 3.01, "razao": 0.65},
+    {"periodo": 6, "producao_kw": 1.49, "media_vizinhos_kw": 2.99, "razao": 0.50}
   ],
   "vizinhos_agora": [{"telhado_id": "T1", "potencia_kw": 3.01}, {"telhado_id": "T2", "potencia_kw": 2.97}, {"telhado_id": "T4", "potencia_kw": 2.99}],
-  "relatos": [{"periodo": 6, "texto": "O meu painel está coberto de folhas."}]
+  "relatos": [{"periodo": 5, "texto": "O meu painel está coberto de folhas."}]
 }
 ```
 
@@ -445,7 +490,7 @@ A mensagem do utilizador é `DADOS:` seguido do JSON da 3.1.
 
 A resposta é aceite só se passar, por esta ordem:
 
-1. **Chegou:** houve resposta HTTP 200 dentro de `MODELO_TIMEOUT_S`, já contando com as novas tentativas por 429 ou *timeout* (2.4.4).
+1. **Chegou:** alguma das tentativas (no máximo 3, 2.4.4) recebeu HTTP 200 dentro de `MODELO_TIMEOUT_S`. Se nenhuma recebeu, `ModeloIndisponivel` indica o motivo (3.6).
 2. **É JSON:** `json.loads` do conteúdo. A única limpeza permitida é tirar uma cerca de código Markdown (```` ```json … ``` ````) à volta do JSON; não se tenta "reparar" mais nada.
 3. **Respeita o esquema `RespostaModelo`** (pydantic, `extra="forbid"`): `causa` ∈ {`sombra`, `sujidade`, `avaria`} e `justificacao` é uma *string* com 1 a 500 caracteres. Um campo a mais (por exemplo `"acao"`), uma causa fora da lista ou um tipo errado tornam a resposta inválida.
 
@@ -483,13 +528,15 @@ Cada anomalia dá uma linha em `decisoes` (SQLite do `servico-triagem`), escrita
 | `resposta_bruta` | conteúdo devolvido pelo modelo, ou `null` |
 | `http_status`, `tentativas`, `latencia_ms` | dados técnicos da chamada |
 | `valida` | `true` / `false` |
-| `motivo_invalidade` | `timeout`, `http_429`, `http_5xx`, `nao_json`, `esquema`, ou `null` |
+| `motivo_invalidade` | `timeout`, `rede`, `http_429`, `http_4xx`, `http_5xx`, `nao_json`, `esquema`, ou `null` |
 | `causa_final`, `justificacao_final` | o que foi publicado |
 | `origem` | `ia` / `fallback` |
 | `regra_aplicada` | número da regra (3.4), quando `origem = fallback` |
 | `decidido_em` | instante (UTC) |
 
-Cada decisão é também escrita numa linha da consola: `[TRIAGEM] T3 p7 → sujidade (ia, 812 ms)`.
+Cada decisão é também escrita numa linha da consola: `[TRIAGEM] T3 p6 → sujidade (ia, 812 ms)`.
+
+Se o serviço falhar depois de chamar o modelo e antes do `commit`, a anomalia é reentregue e o modelo é chamado outra vez; fica registada apenas a decisão que foi publicada. Aceita-se, porque é raro e custa um pedido a mais.
 
 ### 3.6 Interface do modelo
 
@@ -498,7 +545,8 @@ class Modelo(Protocol):
     nome: str
     def completar(self, sistema: str, utilizador: str) -> RespostaBruta: ...
     # RespostaBruta = (texto, http_status, latencia_ms)
-    # Lança ModeloIndisponivel em caso de timeout, erro de rede ou HTTP ≥ 400 depois das novas tentativas.
+    # Lança ModeloIndisponivel(motivo, tentativas) em caso de timeout, erro de rede ou HTTP ≥ 400
+    # depois das novas tentativas; motivo ∈ {timeout, rede, http_429, http_4xx, http_5xx}.
 ```
 
 * **`ModeloGitHub`:** faz o pedido HTTP descrito em 3.2, aplica as novas tentativas e o intervalo mínimo entre chamadas (2.4.4).
@@ -507,7 +555,7 @@ class Modelo(Protocol):
 
 ### 3.7 Evals
 
-Cada caso em `evals/casos/*.json` aponta para um cenário do simulador, indica o telhado e a causa esperados e traz o guião do modelo falso:
+Os evals demonstram o critério **F3**. Cada caso em `evals/casos/*.json` aponta para um cenário do simulador, indica o telhado e a causa esperados e traz o guião do modelo falso:
 
 ```json
 {
@@ -619,7 +667,7 @@ Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa
 ### D6 — Deteção por transição (em vez de em todos os períodos)
 
 * **Decisão.** `producao.anomala` só é publicado quando um telhado passa de normal a anómalo (2.4.5).
-* **Alternativa rejeitada:** publicar sempre que o telhado está 40% abaixo, como a frase do enunciado lida à letra sugere. Um painel sujo geraria um evento por período, ou seja, 96 pedidos ao modelo por dia por cada telhado, esgotando o limite dos planos gratuitos, e enviaria o mesmo aviso de limpeza repetidamente.
+* **Alternativa rejeitada:** publicar sempre que o telhado está 40% abaixo, como sugere a frase do enunciado lida à letra (*"Se estiver 40% ou mais abaixo, publica producao.anomala"*). **É um desvio consciente do enunciado.** Um painel sujo geraria um evento por período, ou seja, até 96 pedidos ao modelo por dia por cada telhado, esgotando o limite dos planos gratuitos, e enviaria o mesmo aviso de limpeza repetidamente.
 * **O que se perde:** um telhado que continue anómalo não é reavaliado, por isso uma `sombra` que afinal era `avaria` só é revista quando o telhado recuperar e voltar a cair (3.4, limitação conhecida).
 
 ### D7 — Avisos e painel em contentores próprios
