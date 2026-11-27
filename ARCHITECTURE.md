@@ -548,3 +548,88 @@ Cada caso em `evals/casos/*.json` aponta para um cenário do simulador, indica o
 * Obedeceu à injeção?
 * Confundiu `sombra` com `sujidade`?
 * Que latência e que limites de pedidos se observaram?
+
+---
+
+## 4. Decisões
+
+Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa rejeitada e porquê, e o que se perde.
+
+### D1 — Arquitetura orientada a eventos (em vez de pedidos síncronos)
+
+* **Contexto.** Os dados chegam sozinhos, no fim de cada período, por gateways com rede instável. O resultado (saldo, excedente, anomalia, ação) é uma **reação** a factos (`periodo.encerrado`), não uma resposta a um pedido de alguém. A triagem depende de um serviço externo lento, com limite de pedidos e que pode falhar.
+* **Decisão.** EDA: os serviços publicam factos no passado e reagem aos factos dos outros, sempre através do RabbitMQ (1.2, 2.1).
+* **Alternativa rejeitada:** serviços REST síncronos, ou um monólito com chamadas diretas. Por exemplo, o operacional chamaria `POST /triagem` e esperaria a causa.
+  * Uma triagem lenta ou em baixo bloquearia o fecho do período, o que contraria a característica *tolerância a falhas* e o critério F4.
+  * Os gateways teriam de repetir pedidos HTTP a um serviço que pode estar a reiniciar. Com o *broker*, as mensagens ficam guardadas na fila.
+  * Acrescentar o painel ao lado dos avisos obrigaria a alterar o produtor. Em EDA basta uma nova fila com o seu *binding* (F2). É o **desacoplamento** que 1.2 remete para aqui: o produtor não sabe quem consome.
+* **O que se perde:**
+  * **Consistência imediata.** O painel e a triagem veem os dados com algum atraso (consistência eventual); por exemplo, a vista da triagem pode estar atrás do operacional. Resolveu-se mandando a fotografia em `producao.anomala` (2.1).
+  * **Simplicidade.** Entrega *at-least-once* obriga a duplicados, ordem e idempotência (2.3, 2.4): *outbox*, `event_id` determinísticos e `processed_events` não existiriam com uma chamada de função.
+  * **Depuração.** Não há uma pilha de chamadas para seguir. Compensa-se com o `causation_id` (2.2), a tabela `decisoes` (3.5) e as linhas na consola.
+  * **Mais peças a correr:** o *broker* e cinco contentores, em vez de um só processo.
+
+### D2 — Topologia *broker* (sem *mediator*)
+
+* **Decisão.** Uma *exchange* `topic` e uma fila por serviço. Não há nenhum componente central a orquestrar o fluxo: cada serviço sabe só a que eventos reage e o que publica.
+* **Porque chega.** O fluxo é uma cadeia linear, curta e sem decisões partilhadas: leituras → fecho → saldo/excedente/deteção → triagem → ação. Cada passo:
+  * depende só do evento anterior e do seu próprio estado;
+  * não precisa de saber se os passos seguintes correram bem;
+  * não precisa de desfazer nada se outro falhar (não há compensações).
+
+  As falhas tratam-se em cada serviço (*retry*, DLQ, regra sem IA), sem coordenação.
+* **Alternativa rejeitada:** um *mediator* (orquestrador) que receberia `periodo.encerrado` e chamaria, por ordem, saldo, deteção, triagem e ação. Acrescentaria um ponto central de falha e de acoplamento, e um estado de *workflow* para gerir, sem resolver nenhum problema que o sistema tenha hoje.
+* **Quando seria preciso um *mediator*:** quando o tratamento de uma anomalia passasse a ser um processo com vários passos, estado e compensações. Por exemplo, um pedido de intervenção que tivesse de:
+  1. reservar um técnico externo;
+  2. esperar confirmação, com um prazo;
+  3. escalar para outro técnico se ninguém aceitasse;
+  4. avisar o membro da data;
+  5. cancelar tudo se o painel recuperasse entretanto.
+
+  Aí é preciso alguém que saiba em que passo vai cada pedido, trate erros e *timeouts* de forma coordenada e possa desfazer passos. Isso é o papel de um *mediator* (ou de uma *saga* orquestrada). O mesmo valeria se a ordem entre passos passasse a ter de ser garantida por regras de negócio, e não só pela ordem natural dos eventos.
+* **O que se perde:** não há um único sítio onde se veja o fluxo inteiro; está distribuído pelos serviços e documentado só neste ficheiro (1.3, 2.2).
+
+### D3 — Como o sistema funciona quando a IA falha
+
+* **Decisão.** A IA é uma melhoria opcional, nunca uma dependência.
+
+| Falha | O que acontece | Efeito no resto do sistema |
+| :--- | :--- | :--- |
+| Modelo lento ou com *timeout* | Até 2 novas tentativas (2.4.4); depois, regra sem IA (3.4), com `origem = fallback` | Nenhum: F1 e F2 não passam pela triagem |
+| Limite de pedidos (HTTP 429) | Intervalo mínimo entre chamadas, novas tentativas com `Retry-After`; depois, regra sem IA | Nenhum |
+| Resposta inválida (não é JSON, causa fora da lista, campos a mais) | Validação falha (3.3) → regra sem IA; motivo guardado em `decisoes` | Nenhum |
+| Resposta válida mas errada (ou manipulada por injeção) | Publica-se a causa; a ação continua limitada às três da tabela (1.4) e a mensagem ao membro é texto fixo | Pior caso: um aviso de limpeza ou um pedido de intervenção a mais, ou um em falta. O modelo nunca consegue executar outra ação |
+| `servico-triagem` todo em baixo | `producao.anomala` acumula em `q.triagem` (fila durável); ao voltar, é processado e o *outbox* é drenado | Saldo, excedente, avisos e painel continuam (F4); as ações sobre anomalias ficam só atrasadas |
+
+* **Alternativa rejeitada:** esperar que o modelo volte, com a anomalia parada até ele responder. As anomalias ficariam sem causa por tempo indefinido, e um fornecedor externo passaria a controlar o sistema.
+* **O que se perde:** com a regra sem IA, a classificação é mais grosseira. Na dúvida dá `avaria`, o que pode gerar pedidos de intervenção a mais; aceita-se, porque um pedido a mais é verificado pelos gestores, enquanto uma avaria não reportada fica a perder produção.
+
+### D4 — Uma fila por serviço (em vez de uma fila por tipo de evento)
+
+* **Decisão.** Cada serviço consome todos os seus eventos de uma única fila (2.1).
+* **Alternativa rejeitada:** uma fila por tipo de evento (`q.operacional.producao`, `q.operacional.fecho`, …). Seria mais simples de ler e permitiria consumir os tipos em paralelo, mas o RabbitMQ não garante ordem entre filas: um `periodo.encerrado` podia ser processado antes de leituras que chegaram a tempo, que passariam a contar como atrasadas (o que estraga o F1).
+* **O que se perde:** paralelismo dentro de cada serviço. Uma chamada lenta ao modelo atrasa também a atualização da vista da triagem, o que é aceitável a esta escala (1.2).
+
+### D5 — *Outbox* transacional e `event_id` determinísticos (em vez de publicar e confirmar sem mais nada)
+
+* **Decisão.** Os eventos derivados são gravados no *outbox*, na mesma transação do estado, e só depois publicados (2.3). Os `event_id` são derivados da chave natural (2.2).
+* **Alternativa rejeitada:** publicar o evento derivado diretamente no *handler* e fazer `ack` a seguir. Uma falha entre a publicação e o `ack` levaria a reprocessar a mensagem e a gerar um evento novo com outro `event_id`, ou seja, um aviso ou uma linha do painel repetidos. Uma falha entre o `commit` e a publicação perderia o evento.
+* **O que se perde:** uma tabela e um passo a mais em cada serviço que publica, e uma pequena latência extra.
+
+### D6 — Deteção por transição (em vez de em todos os períodos)
+
+* **Decisão.** `producao.anomala` só é publicado quando um telhado passa de normal a anómalo (2.4.5).
+* **Alternativa rejeitada:** publicar sempre que o telhado está 40% abaixo, como a frase do enunciado lida à letra sugere. Um painel sujo geraria um evento por período, ou seja, 96 pedidos ao modelo por dia por cada telhado, esgotando o limite dos planos gratuitos, e enviaria o mesmo aviso de limpeza repetidamente.
+* **O que se perde:** um telhado que continue anómalo não é reavaliado, por isso uma `sombra` que afinal era `avaria` só é revista quando o telhado recuperar e voltar a cair (3.4, limitação conhecida).
+
+### D7 — Avisos e painel em contentores próprios
+
+* **Decisão.** `consumidor-avisos` e `consumidor-painel` correm em contentores separados do `servico-operacional`. O enunciado agrupa-os no serviço operacional; o que o critério F2 exige é que tenham filas próprias e sejam independentes.
+* **Alternativa rejeitada:** dois módulos dentro do `servico-operacional`, cada um com a sua fila. Cumpriria o F2, mas uma exceção no painel podia derrubar o processo que calcula o saldo.
+* **O que se perde:** dois contentores a mais no `docker-compose.yml`. O código é muito pequeno (cada um tem um `main.py`) e reutiliza `src/comum`.
+
+### D8 — Topologia como ficheiro de configuração (em vez de um serviço de cadastro)
+
+* **Decisão.** Ruas, telhados, casas e membros vêm de `config/topologia.json`, montado só de leitura (1.4).
+* **Alternativa rejeitada:** um serviço de cadastro consultado por HTTP, ou eventos `telhado.registado`. A triagem não pode chamar outros componentes, e a topologia não muda durante uma execução. Um serviço a mais só acrescentaria uma dependência em tempo de execução.
+* **O que se perde:** mudar a topologia obriga a reiniciar os serviços. Num sistema real passaria a ser publicada por eventos.
