@@ -32,10 +32,79 @@ Assim, os componentes são separados pelas etapas do fluxo reativo e respetivos 
 | **Simulador** | `simulador` | Lê ficheiros de cenário e simula a telemetria dos prédios/telhados, relatos de moradores e fecho de períodos, introduzindo atrasos e duplicados. | *(Nenhum — produtor raiz)* | `consumo.medido`<br>`producao.medida`<br>`relato.recebido`<br>`periodo.encerrado` |
 | **Gestor de Saldo e Excedente** | `servico-operacional` | Deduplica leituras por `(origem, período)`, calcula o saldo líquido no fecho do período e gere a máquina de estados de excedente. | `consumo.medido`<br>`producao.medida`<br>`periodo.encerrado` | `saldo.calculado`<br>`excedente.iniciado`<br>`excedente.terminado` |
 | **Detetor de Anomalias** | `servico-operacional` | Compara a produção de cada telhado com a média simples dos vizinhos da mesma rua no fecho do período ($\ge 3$ vizinhos com leitura e queda $\ge 40\%$). Publica `producao.anomala` apenas na transição normal $\rightarrow$ anómalo de cada telhado (ver 2.4.5). | `producao.medida`<br>`periodo.encerrado` | `producao.anomala` |
-| **Executor de Ações** | `servico-operacional` | Módulo *stateless* que mapeia deterministicamente a causa classificada para a ação operacional correspondente (ignorar, avisar membro ou registar pedido de intervenção). | `anomalia.classificada` | *(Emite aviso/registo operacional na consola)* |
+| **Executor de Ações** | `servico-operacional` | Deriva a ação **só da causa**, pela tabela em 1.4, e escreve a mensagem ao membro a partir de um texto fixo no código. Tem estado próprio: `pedidos_intervencao` e `processed_events`. | `anomalia.classificada` | *(Nenhum: aviso ao membro e pedido de intervenção são mensagens na consola)* |
 | **Triagem IA (Sandbox)** | `servico-triagem` | Componente isolado com vista local CQRS (últimos 4 períodos por telhado/rua e relatos). Classifica anomalias sequencialmente e com limite de ritmo via interface de LLM (com *fallback* determinístico; ver 2.4.4). | `producao.medida`<br>`relato.recebido`<br>`producao.anomala` | `anomalia.classificada` |
 | **Consumidor de Avisos** | `consumidor-avisos` | Fila dedicada para emitir notificações destinadas aos moradores da comunidade na consola quando o estado de excedente muda. | `excedente.iniciado`<br>`excedente.terminado` | *(Nenhum — consumidor terminal)* |
 | **Consumidor de Painel** | `consumidor-painel` | Fila dedicada para atualizar o estado público do painel informativo da cooperativa na consola de forma independente dos avisos. | `excedente.iniciado`<br>`excedente.terminado`<br>`saldo.calculado` | *(Nenhum — consumidor terminal)* |
+
+---
+
+### 1.4 Regras de Domínio
+
+#### Topologia (configuração estática)
+
+O ficheiro `config/topologia.json` descreve ruas, telhados, casas e membros. É lido pelo simulador e montado só de leitura em todos os serviços:
+
+```json
+{
+  "ruas":     [{"rua_id": "R1", "telhados": ["T1", "T2", "T3", "T4"]}],
+  "telhados": [{"telhado_id": "T1", "rua_id": "R1", "predio_id": "P1", "membro_id": "M1"}],
+  "casas":    [{"casa_id": "C1", "predio_id": "P1", "membro_id": "M1"}]
+}
+```
+
+* Cada telhado tem um **membro responsável** (`membro_id`). É a ele que se dirige o aviso de limpeza, e são os seus relatos que a triagem considera.
+* A topologia é configuração, não um componente: ler este ficheiro não conta como "chamar outro componente", por isso a regra da triagem continua cumprida.
+* Ao arrancar, cada serviço valida o ficheiro e termina com erro se falhar: identificadores únicos, cada rua com pelo menos 4 telhados, todas as referências existentes.
+* Escala por omissão: 3 ruas × 4 telhados (12 telhados), 4 prédios (um gateway cada) e 20 casas.
+
+#### Períodos e valores
+
+* `periodo` é um **inteiro ≥ 0**, sequencial desde o início do cenário (período 0 = primeiros 15 minutos). É a única chave temporal usada nas regras. `periodo.encerrado` traz também `inicio` (ISO 8601, UTC), só para mostrar.
+* Todos os valores são potências médias do período, em kW (`float` ≥ 0).
+
+#### Saldo
+
+Ao processar `periodo.encerrado` N, com as leituras de N recebidas até esse momento e já sem duplicados:
+
+* `producao_total_kw` = soma das `producao.medida` de N; `consumo_total_kw` = soma das `consumo.medido` de N. Uma origem sem leitura não entra na soma.
+* `saldo_kw = producao_total_kw − consumo_total_kw`, arredondado a 3 casas decimais.
+* `saldo.calculado` é publicado em todos os períodos, mesmo sem leituras (totais e saldo a 0).
+
+#### Máquina de estados do excedente
+
+| Estado atual | Condição no período N | Novo estado | Evento publicado |
+| :--- | :--- | :--- | :--- |
+| `sem_excedente` | `saldo_kw > 0` | `com_excedente` | `excedente.iniciado` |
+| `sem_excedente` | `saldo_kw ≤ 0` | `sem_excedente` | — |
+| `com_excedente` | `saldo_kw ≤ 0` | `sem_excedente` | `excedente.terminado` |
+| `com_excedente` | `saldo_kw > 0` | `com_excedente` | — |
+
+* O estado inicial é `sem_excedente`. Saldo exatamente 0 **não** é excedente.
+* O estado fica em `estado_excedente(id = 1, estado, ultimo_periodo)`, gravado na mesma transação do saldo (2.3), por isso sobrevive a reinícios.
+* A máquina só avança se `N > ultimo_periodo`. Um `periodo.encerrado` de um período anterior (fora de ordem) tem o seu saldo calculado e publicado, mas não altera o estado do excedente; fica registado na consola.
+
+#### Deteção de anomalias
+
+Ao processar `periodo.encerrado` N, depois do saldo, e só com as leituras de N recebidas antes do fecho (as atrasadas nunca entram), para cada telhado T:
+
+1. **T sem leitura em N:** não é avaliado; uma leitura em falta é um problema de comunicação, não de produção. Também não conta como vizinho de ninguém.
+2. **Vizinhos de T** = os outros telhados da mesma rua com leitura em N. Se forem menos de 3, T não é avaliado.
+3. `media_vizinhos_kw` = média simples desses vizinhos. Se `media_vizinhos_kw < PRODUCAO_MIN_KW` (por omissão 0,1 kW, ex.: de noite), T não é avaliado, para não comparar zeros nem dividir por zero.
+4. **T é anómalo** ⇔ `producao_T ≤ 0,6 × media_vizinhos_kw` (40% ou mais abaixo). `desvio_percentual = (media − producao_T) / media × 100`.
+5. As transições normal ↔ anómalo, e o momento em que se publica `producao.anomala`, seguem 2.4.5. Um telhado não avaliado mantém o estado.
+
+**A rua inteira em baixo não gera anomalia**, sem precisar de regra extra: cada telhado é comparado com os vizinhos *no mesmo período*. Se todos descem juntos (nuvens, fim do dia), nenhum fica 40% abaixo da média dos outros.
+
+#### Ações (derivadas só da causa)
+
+| Causa | Ação | Saída na consola |
+| :--- | :--- | :--- |
+| `sombra` | Nenhuma | `[AÇÃO] T3: sombra temporária — sem ação.` |
+| `sujidade` | Avisar o membro responsável | `[AVISO → M3] O painel do telhado T3 está a produzir menos do que os vizinhos. Por favor, limpe-o.` |
+| `avaria` | Registar pedido de intervenção (linha em `pedidos_intervencao`) | `[PEDIDO DE INTERVENÇÃO #7] Telhado T3, período 12 — tratado pelos gestores.` |
+
+A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores.
 
 ## 2. Eventos
 
@@ -60,19 +129,37 @@ Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `
 
 ### 2.2 Catálogo de Eventos
 
+**Envelope comum.** Todas as mensagens têm a mesma estrutura; a coluna *Conteúdo* da tabela abaixo lista os campos de `dados`:
+
+```json
+{
+  "event_id": "saldo.calculado:12",
+  "tipo": "saldo.calculado",
+  "versao": 1,
+  "produtor": "servico-operacional",
+  "emitido_em": "2026-11-27T17:00:00Z",
+  "causation_id": "periodo.encerrado:12",
+  "dados": { "periodo": 12, "producao_total_kw": 41.2, "consumo_total_kw": 37.9, "saldo_kw": 3.3 }
+}
+```
+
+* `tipo` é igual à *routing key*.
+* `causation_id` é o `event_id` do evento que causou este (`null` nos eventos do simulador). `saldo.calculado`, `excedente.*` e `producao.anomala` apontam para `periodo.encerrado:{N}`; `anomalia.classificada` aponta para `producao.anomala:{telhado_id}:{N}`. Assim se segue uma anomalia de ponta a ponta nos logs.
+* Uma mensagem com `versao` desconhecida, ou que não respeite o esquema, é rejeitada para a DLQ (2.1).
+
 | Evento (*Routing Key*) | Produtor | Consumidores | Conteúdo (*Payload* JSON) |
 | :--- | :--- | :--- | :--- |
-| `consumo.medido` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `event_id`, `casa_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
-| `producao.medida` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`)<br>`Triagem IA` (`servico-triagem`) | `event_id`, `telhado_id`, `rua_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
-| `relato.recebido` | `Simulador` | `Triagem IA` (`servico-triagem`) | `event_id`, `relato_id`, `telhado_id`, `membro_id`, `texto`, `timestamp_relato` |
-| `periodo.encerrado` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`) | `event_id`, `periodo`, `timestamp_fecho` |
-| `saldo.calculado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `producao_total_kw`, `consumo_total_kw`, `saldo_kw` |
-| `excedente.iniciado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `saldo_kw`, `timestamp` |
-| `excedente.terminado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `event_id`, `periodo`, `saldo_kw`, `timestamp` |
-| `producao.anomala` | `Detetor de Anomalias` (`servico-operacional`) | `Triagem IA` (`servico-triagem`) | `event_id`, `telhado_id`, `rua_id`, `periodo`, `producao_telhado_kw`, `producao_vizinhos` (lista de `{telhado_id, potencia_kw}`), `media_vizinhos_kw`, `num_vizinhos`, `desvio_percentual` |
-| `anomalia.classificada` | `Triagem IA` (`servico-triagem`) | `Executor de Ações` (`servico-operacional`) | `event_id`, `telhado_id`, `periodo`, `causa` (`"sombra"` \| `"sujidade"` \| `"avaria"`), `justificacao`, `origem_classificacao` (`"ia"` \| `"fallback"`) |
+| `consumo.medido` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `casa_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
+| `producao.medida` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`)<br>`Triagem IA` (`servico-triagem`) | `telhado_id`, `rua_id`, `periodo`, `potencia_kw`, `timestamp_medicao` |
+| `relato.recebido` | `Simulador` | `Triagem IA` (`servico-triagem`) | `relato_id`, `telhado_id`, `membro_id`, `texto`, `timestamp_relato` |
+| `periodo.encerrado` | `Simulador` | `Gestor de Saldo e Excedente` (`servico-operacional`)<br>`Detetor de Anomalias` (`servico-operacional`) | `periodo`, `inicio` |
+| `saldo.calculado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Painel` (`consumidor-painel`) | `periodo`, `producao_total_kw`, `consumo_total_kw`, `saldo_kw` |
+| `excedente.iniciado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `periodo`, `saldo_kw` |
+| `excedente.terminado` | `Gestor de Saldo e Excedente` (`servico-operacional`) | `Consumidor de Avisos` (`consumidor-avisos`)<br>`Consumidor de Painel` (`consumidor-painel`) | `periodo`, `saldo_kw` |
+| `producao.anomala` | `Detetor de Anomalias` (`servico-operacional`) | `Triagem IA` (`servico-triagem`) | `telhado_id`, `rua_id`, `membro_id`, `periodo`, `producao_telhado_kw`, `producao_vizinhos` (lista de `{telhado_id, potencia_kw}`), `media_vizinhos_kw`, `num_vizinhos`, `desvio_percentual` |
+| `anomalia.classificada` | `Triagem IA` (`servico-triagem`) | `Executor de Ações` (`servico-operacional`) | `telhado_id`, `membro_id`, `periodo`, `causa` (`"sombra"` \| `"sujidade"` \| `"avaria"`), `justificacao`, `origem_classificacao` (`"ia"` \| `"fallback"`) |
 
-**Identificadores de evento determinísticos:** O `event_id` de cada evento é derivado da chave natural do facto que representa, e não gerado aleatoriamente. Se um serviço reprocessar a mesma mensagem (por exemplo, depois de falhar antes do `ack`), volta a produzir **o mesmo** `event_id`, e os consumidores reconhecem-no como duplicado:
+**Identificadores de evento determinísticos:** O `event_id` (no envelope) de cada evento é derivado da chave natural do facto que representa, e não gerado aleatoriamente. Se um serviço reprocessar a mesma mensagem (por exemplo, depois de falhar antes do `ack`), volta a produzir **o mesmo** `event_id`, e os consumidores reconhecem-no como duplicado:
 
 | Evento | `event_id` |
 | :--- | :--- |
