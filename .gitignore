@@ -1,0 +1,12 @@
+# segredos
+.env
+
+# dados locais dos serviços
+data/
+*.db
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
