@@ -115,6 +115,149 @@ Ao processar `periodo.encerrado` N, depois do saldo, e só com as leituras de N 
 
 A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores.
 
+---
+
+### 1.5 Stack e Estrutura do Repositório
+
+#### Stack
+
+| Camada | Escolha |
+| :--- | :--- |
+| Linguagem | Python 3.12 |
+| Broker | RabbitMQ 4 (`rabbitmq:4-management`), biblioteca `pika` |
+| Persistência | `sqlite3` da biblioteca padrão; **um ficheiro SQLite por serviço**, num volume Docker próprio |
+| Validação | `pydantic` v2 (envelope, `dados` de cada evento e resposta do modelo) |
+| Modelo (triagem) | GitHub Models, API compatível com OpenAI, chamada com `httpx`; nome do modelo em `MODELO_NOME` |
+| Testes e evals | `pytest`; os evals correm com `python -m evals.run_evals` |
+| Execução | Docker Compose; uma única imagem (`Dockerfile` na raiz) para todos os serviços, cada um com o seu `command` |
+
+#### Estrutura
+
+```text
+.
+├── ARCHITECTURE.md
+├── README.md
+├── docker-compose.yml
+├── Dockerfile
+├── requirements.txt
+├── .env.example              # GITHUB_TOKEN=... (o .env real não vai para o git)
+├── .gitattributes            # * text=auto eol=lf
+├── config/
+│   └── topologia.json        # 1.4
+├── src/
+│   ├── comum/                # biblioteca partilhada; NÃO é um componente
+│   │   ├── config.py         # leitura das variáveis de ambiente
+│   │   ├── broker.py         # ligação com retry/backoff, exchange, filas, DLX, publish com confirms
+│   │   ├── envelope.py       # modelos pydantic do envelope e dos `dados` (2.2)
+│   │   ├── outbox.py         # tabela outbox + drenagem (2.3)
+│   │   ├── idempotencia.py   # processed_events (2.4.2)
+│   │   └── topologia.py      # leitura e validação de config/topologia.json
+│   ├── operacional/
+│   │   ├── main.py           # consome q.operacional; dispatcher por routing key
+│   │   ├── db.py             # esquema SQLite do serviço
+│   │   ├── saldo.py          # 1.4 Saldo
+│   │   ├── excedente.py      # 1.4 Máquina de estados
+│   │   ├── detecao.py        # 1.4 Deteção + 2.4.5
+│   │   └── acoes.py          # 1.4 Ações
+│   ├── avisos/main.py        # consome q.avisos
+│   ├── painel/main.py        # consome q.painel
+│   └── triagem/
+│       ├── main.py           # consome q.triagem
+│       ├── db.py             # vista local + tabela de decisões
+│       ├── vista.py          # atualização da vista a partir de producao.medida / relato.recebido
+│       ├── prompt.py         # construção do pedido ao modelo
+│       ├── modelo.py         # interface Modelo; ModeloGitHub; ModeloFalso
+│       ├── validacao.py      # validação da resposta
+│       ├── regra.py          # regra sem IA
+│       └── triagem.py        # vista → prompt → modelo → validação/regra → registo → outbox
+├── simulador/
+│   ├── main.py               # lê um cenário e publica os eventos
+│   ├── gateway.py            # duplicados e atrasos
+│   └── cenarios/             # demo.json, sombra.json, sujidade.json, avaria.json, injecao.json, modelo_em_baixo.json
+├── evals/
+│   ├── run_evals.py          # --modelo falso | real
+│   ├── casos/                # um ficheiro por caso: cenário + resposta do modelo falso + causa esperada
+│   └── resultados/           # saída da execução com o modelo real (commitada)
+└── tests/
+```
+
+**Regras de código para o gerador:**
+
+* **Fronteiras entre serviços.** Um serviço só importa `src/comum` e o seu próprio pacote, nunca o pacote de outro serviço. Não há base de dados partilhada.
+* **Lógica pura, sem I/O.** A lógica de domínio (`saldo.py`, `excedente.py`, `detecao.py`, `acoes.py`, `regra.py`, `validacao.py`) são funções puras, sem RabbitMQ nem SQLite. Cada *handler* recebe `(ligacao_sqlite, envelope)` e devolve a lista de eventos a pôr no *outbox*. Assim, testes e evals correm sem *broker*.
+* **Imports.** Todos os módulos são importados a partir da raiz do repositório (`python -m src.operacional.main`).
+
+#### Como arranca (`docker compose up` + um comando)
+
+```bash
+docker compose up -d --build                                          # broker + 4 serviços
+docker compose run --rm simulador simulador/cenarios/demo.json        # corre um cenário
+```
+
+* No `docker-compose.yml`, o `broker` tem um *healthcheck* (`rabbitmq-diagnostics -q ping`).
+* Os serviços têm `depends_on: [broker]` e voltam a tentar a ligação enquanto o RabbitMQ não estiver pronto (2.3).
+* O `simulador` está no *profile* `sim`, para não arrancar com `up`.
+* `config/` é montado só de leitura em todos os contentores.
+* Cada serviço tem o seu volume em `/data`.
+
+#### Variáveis de ambiente
+
+| Variável | Omissão | Usada por |
+| :--- | :--- | :--- |
+| `BROKER_HOST` / `BROKER_PORT` | `broker` / `5672` | todos |
+| `EXCHANGE` | `bairro_solar.events` | todos |
+| `DB_PATH` | `/data/<serviço>.db` | todos exceto simulador |
+| `TOPOLOGIA_PATH` | `config/topologia.json` | todos |
+| `PRODUCAO_MIN_KW` | `0.1` | operacional |
+| `MODELO_PROVIDER` | `github` (`falso` nos testes/evals) | triagem |
+| `MODELO_ENDPOINT` | `https://models.github.ai/inference/chat/completions` | triagem |
+| `MODELO_NOME` | *a definir pelo grupo* | triagem |
+| `GITHUB_TOKEN` | — (do `.env`) | triagem |
+| `MODELO_TEMPERATURA` | `0` | triagem |
+| `MODELO_TIMEOUT_S` / `MODELO_INTERVALO_MIN_S` | `20` / `5` | triagem (2.4.4) |
+
+Para demonstrar o F4 (modelo em baixo), basta apontar `MODELO_ENDPOINT` para um endereço inexistente: o saldo e o excedente continuam, e a triagem usa a regra sem IA.
+
+#### Formato dos cenários (`simulador/cenarios/*.json`)
+
+```json
+{
+  "nome": "sujidade",
+  "seed": 42,
+  "periodos": 8,
+  "producao_base_kw": 3.0,
+  "consumo_base_kw": 0.6,
+  "ruido": 0.05,
+  "producao": [
+    {"telhado_id": "T3", "fatores": {"4": 0.8, "5": 0.65, "6": 0.5, "7": 0.4}}
+  ],
+  "consumo": [
+    {"casa_id": "C7", "fatores": {"2": 3.0}}
+  ],
+  "relatos": [
+    {"periodo": 6, "telhado_id": "T3", "membro_id": "M3", "texto": "O meu painel está coberto de folhas."}
+  ],
+  "gateway": {
+    "duplicados": [{"origem": "T2", "periodo": 3}],
+    "atrasados":  [{"origem": "C5", "periodo": 2}]
+  }
+}
+```
+
+**Valores gerados.**
+* Produção de cada telhado = `producao_base_kw × fator × (1 ± ruido)`; o fator é 1 se não estiver indicado.
+* Consumo de cada casa = `consumo_base_kw × fator × (1 ± ruido)`.
+* O ruído usa `seed`, por isso cada execução é reprodutível. Com 5% de ruído, nenhum telhado normal chega aos 40% abaixo dos vizinhos.
+
+**Ordem de publicação em cada período N.**
+1. As leituras de N, exceto as atrasadas, com os duplicados publicados uma segunda vez (mesma origem e período, `event_id` novo).
+2. Os relatos de N.
+3. `periodo.encerrado` N.
+4. As leituras atrasadas de N, já depois do fecho.
+
+Os períodos sucedem-se sem esperas.
+
+
 ## 2. Eventos
 
 ### 2.1 Topologia de Mensagens no Broker
