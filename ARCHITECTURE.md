@@ -142,7 +142,7 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 | Broker | RabbitMQ 4 (`rabbitmq:4-management`), biblioteca `pika` |
 | Persistência | `sqlite3` da biblioteca padrão; **um ficheiro SQLite por serviço**, num volume Docker próprio |
 | Validação | `pydantic` v2 (envelope, `dados` de cada evento e resposta do modelo) |
-| Modelo (triagem) | GitHub Models, API compatível com OpenAI, chamada com `httpx`; nome do modelo em `MODELO_NOME` |
+| Modelo (triagem) | Groq, modelo `openai/gpt-oss-120b`, pela API compatível com OpenAI, chamada com `httpx`. Fornecedor e modelo mudam-se só por variáveis de ambiente (D9) |
 | Testes e evals | `pytest`; os evals correm com `python -m evals.run_evals` |
 | Execução | Docker Compose; uma única imagem (`Dockerfile` na raiz) para todos os serviços, cada um com o seu `command` |
 
@@ -155,7 +155,8 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 ├── docker-compose.yml
 ├── Dockerfile
 ├── requirements.txt
-├── .env.example              # GITHUB_TOKEN=... (o .env real não vai para o git)
+├── .env.example              # MODELO_API_KEY=gsk_... (o .env real não vai para o git)
+├── .gitignore                # .env, data/, *.db, __pycache__/
 ├── .gitattributes            # * text=auto eol=lf
 ├── config/
 │   └── topologia.json        # 1.4
@@ -181,7 +182,7 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 │       ├── db.py             # vista local + tabela de decisões
 │       ├── vista.py          # atualização da vista a partir de producao.medida / relato.recebido
 │       ├── prompt.py         # construção do pedido ao modelo
-│       ├── modelo.py         # interface Modelo; ModeloGitHub; ModeloFalso
+│       ├── modelo.py         # interface Modelo; ModeloOpenAICompat; ModeloFalso
 │       ├── validacao.py      # validação da resposta
 │       ├── regra.py          # regra sem IA
 │       └── triagem.py        # vista → prompt → modelo → validação/regra → registo → outbox
@@ -216,7 +217,7 @@ docker compose run --rm simulador simulador/cenarios/demo.json        # corre um
 * `config/` é montado só de leitura em todos os contentores.
 * Cada serviço tem o seu volume em `/data`.
 * Os serviços têm `restart: unless-stopped`: se um processo terminar por um erro inesperado, o Docker reinicia-o e o RabbitMQ reentrega a mensagem que não foi confirmada (2.1).
-* As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://models.github.ai/inference/chat/completions}`), para se poderem mudar na linha de comando (F4).
+* As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}`), para se poderem mudar na linha de comando (F4).
 
 #### Variáveis de ambiente
 
@@ -227,10 +228,10 @@ docker compose run --rm simulador simulador/cenarios/demo.json        # corre um
 | `DB_PATH` | `/data/<serviço>.db` | todos exceto simulador |
 | `TOPOLOGIA_PATH` | `config/topologia.json` | todos |
 | `PRODUCAO_MIN_KW` | `0.1` | operacional |
-| `MODELO_PROVIDER` | `github` (`falso` nos testes/evals) | triagem |
-| `MODELO_ENDPOINT` | `https://models.github.ai/inference/chat/completions` | triagem |
-| `MODELO_NOME` | *a definir pelo grupo* | triagem |
-| `GITHUB_TOKEN` | — (do `.env`) | triagem |
+| `MODELO_PROVIDER` | `openai_compat` (`falso` nos testes/evals) | triagem |
+| `MODELO_ENDPOINT` | `https://api.groq.com/openai/v1/chat/completions` | triagem |
+| `MODELO_NOME` | `openai/gpt-oss-120b` | triagem |
+| `MODELO_API_KEY` | — (só no `.env`, que está no `.gitignore`; nunca no repositório nem no `docker-compose.yml`) | triagem |
 | `MODELO_TEMPERATURA` | `0` | triagem |
 | `MODELO_TIMEOUT_S` / `MODELO_INTERVALO_MIN_S` | `20` / `5` | triagem (2.4.4) |
 
@@ -549,7 +550,7 @@ class Modelo(Protocol):
     # depois das novas tentativas; motivo ∈ {timeout, rede, http_429, http_4xx, http_5xx}.
 ```
 
-* **`ModeloGitHub`:** faz o pedido HTTP descrito em 3.2, aplica as novas tentativas e o intervalo mínimo entre chamadas (2.4.4).
+* **`ModeloOpenAICompat`:** faz o pedido HTTP descrito em 3.2 a qualquer API compatível com OpenAI (Groq por omissão; também serve para o Ollama, com `MODELO_ENDPOINT=http://host.docker.internal:11434/v1/chat/completions`), aplica as novas tentativas e o intervalo mínimo entre chamadas (2.4.4).
 * **`ModeloFalso`:** é construído com um guião, isto é, uma lista ou um dicionário `telhado_id → comportamento`. Cada comportamento é `{"texto": "..."}` (devolve exatamente esse texto) ou `{"erro": "timeout"}` (lança `ModeloIndisponivel`). Não faz rede e é o modelo usado em todos os testes e nos evals por omissão.
 * A escolha entre os dois é feita só em `main.py`, a partir de `MODELO_PROVIDER`. O resto do código recebe um `Modelo`.
 
@@ -681,3 +682,13 @@ Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa
 * **Decisão.** Ruas, telhados, casas e membros vêm de `config/topologia.json`, montado só de leitura (1.4).
 * **Alternativa rejeitada:** um serviço de cadastro consultado por HTTP, ou eventos `telhado.registado`. A triagem não pode chamar outros componentes, e a topologia não muda durante uma execução. Um serviço a mais só acrescentaria uma dependência em tempo de execução.
 * **O que se perde:** mudar a topologia obriga a reiniciar os serviços. Num sistema real passaria a ser publicada por eventos.
+
+### D9 — Fornecedor do modelo: Groq (em vez de GitHub Models)
+
+* **Contexto.** O enunciado recomenda o GitHub Models, mas o serviço foi descontinuado a 30 de julho de 2026: a API de inferência deixou de estar disponível.
+* **Decisão.** Groq, com `openai/gpt-oss-120b`. É gratuito, sem cartão. A API é compatível com OpenAI, por isso o código só precisa de `MODELO_ENDPOINT`, `MODELO_NOME` e `MODELO_API_KEY`. Os limites publicados para este modelo (30 pedidos/minuto, 1000/dia, 8000 *tokens*/minuto) chegam com folga: a triagem faz no máximo 12 pedidos/minuto (2.4.4), e uma execução dos evals com o modelo real faz 4.
+* **Alternativas rejeitadas:**
+  * **Google AI Studio:** os limites gratuitos não são publicados na documentação; veem-se só por projeto, no AI Studio. Sem esses números, não se consegue garantir que o ritmo da triagem (2.4.4) cabe no limite.
+  * **Ollama (local):** não tem limites, mas depende do *hardware* de cada elemento do grupo, e os modelos pequenos resistem pior à injeção. Fica como alternativa: só muda `MODELO_ENDPOINT`.
+* **O que se perde:** dependência de um fornecedor externo, que pode mudar o catálogo ou os limites sem aviso. Fica mitigado porque o modelo está atrás de uma interface (3.6), o fornecedor muda-se por configuração, e a falha do fornecedor é tratada como "modelo em baixo" (D3).
+* **Segredos.** A chave da API fica apenas em `.env`, que o `.gitignore` exclui; o repositório tem só `.env.example`, sem a chave. O `docker-compose.yml` lê-a com `env_file: .env`.
