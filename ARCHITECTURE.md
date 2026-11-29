@@ -136,7 +136,9 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 | `simulador` | no fim | `[SIMULADOR] esperado p12 \| produção 41.200 kW \| consumo 37.900 kW \| saldo +3.300 kW` |
 | todos | ligação e DLQ | `[BROKER] broker indisponível (…); nova tentativa em 4 s` / `[BROKER] mensagem rejeitada para a DLQ (producao.medida): …` |
 
-Os valores em kW aparecem com 3 casas decimais, exceto na linha de anomalia, que usa 2 (como no exemplo); o saldo leva sempre sinal (`+`, `−` com o sinal de menos Unicode, ou nenhum se for 0).
+Os valores em kW aparecem com 3 casas decimais, exceto na linha de anomalia, que usa 2 (como no exemplo); o saldo leva sempre sinal (`+`, `−` com o sinal de menos Unicode, ou nenhum se for 0). A formatação está num só sítio, `src/common/consola.py`.
+
+Na linha do painel, `excedente: SIM` quando o `saldo_kw` desse período é positivo (a definição do enunciado), e `NÃO` caso contrário. O painel não usa o último `excedente.*` recebido, porque em cada período o `saldo.calculado` chega antes do `excedente.iniciado` / `excedente.terminado` do mesmo período (ordem do *outbox*, 2.3): a linha de p12 diria `NÃO` logo antes de anunciar o início do excedente em p12.
 
 ---
 
@@ -175,7 +177,8 @@ Os valores em kW aparecem com 3 casas decimais, exceto na linha de anomalia, que
 │   │   ├── broker.py         # ligação com retry/backoff, exchange, filas, DLX, publish com confirms
 │   │   ├── envelope.py       # modelos pydantic do envelope e dos `dados` (2.2)
 │   │   ├── outbox.py         # tabela outbox + drenagem (2.3)
-│   │   ├── idempotencia.py   # processed_events (2.4.2)
+│   │   ├── idempotencia.py   # processed_events (2.4.2); processar_uma_vez para os consumidores terminais
+│   │   ├── consola.py        # formato dos valores em kW nas linhas de consola (1.4)
 │   │   └── topologia.py      # leitura e validação de config/topologia.json
 │   ├── operacional/
 │   │   ├── main.py           # ServicoOperacional (dispatcher + handlers) e main(), que consome q.operacional
@@ -184,8 +187,8 @@ Os valores em kW aparecem com 3 casas decimais, exceto na linha de anomalia, que
 │   │   ├── excedente.py      # 1.4 Máquina de estados
 │   │   ├── detecao.py        # 1.4 Deteção + 2.4.5
 │   │   └── acoes.py          # 1.4 Ações
-│   ├── avisos/main.py        # consome q.avisos
-│   ├── painel/main.py        # consome q.painel
+│   ├── avisos/main.py        # consome q.avisos; formatar(envelope) → linhas
+│   ├── painel/main.py        # consome q.painel; formatar(envelope) → linhas
 │   └── triagem/
 │       ├── main.py           # consome q.triagem
 │       ├── db.py             # vista local + tabela de decisões
@@ -316,6 +319,7 @@ Os testes correm com `pytest`, com SQLite em memória (`:memory:`) e o modelo fa
 | `test_validacao.py` | Resposta válida; resposta dentro de uma cerca Markdown; não é JSON; campo a mais; causa fora da lista |
 | `test_regra.py` | Cada linha da tabela em 3.4; valores `null` levam a `avaria`; o texto de injeção não muda o resultado |
 | `test_evals.py` | Os evals da 3.7 com o modelo falso |
+| `test_consumidores.py` | Avisos e painel: textos da 1.4; cada mudança de excedente sai uma só vez, mesmo com reentrega ou republicação; `excedente: SIM` só com saldo positivo; o registo sobrevive a um reinício |
 | `test_acoes.py` | Cada causa dá a sua ação; o aviso ao membro é o texto fixo, dirigido ao membro responsável; o pedido guarda a justificação para os gestores |
 
 As ajudas comuns (topologia, base de dados em memória, construção de envelopes) estão em `tests/apoio.py`. O `pytest.ini` na raiz põe a raiz do repositório no `pythonpath`, para os testes correrem só com `pytest`.
@@ -416,7 +420,7 @@ Para impedir a perda de eventos em caso de reinício, lentidão ou falha tempor�
    * **Entre o `commit` e a publicação (passos 1–2):** na reentrega, o passo 1 deteta o duplicado e não faz nada, mas o passo 2 corre sempre e publica os eventos que ficaram pendentes. O *outbox* também é drenado ao arrancar o serviço.
    * **Depois de publicar, antes de marcar `publicado = 1` (passo 2) ou antes do `ack` (passo 3):** o evento pode ser publicado uma segunda vez, mas com **o mesmo** `event_id` (ver 2.2), e o consumidor descarta-o.
 
-   Nunca se gera um `event_id` novo para o mesmo facto, por isso uma falha nunca se transforma num aviso ou numa linha do painel repetidos. Os consumidores terminais (`consumidor-avisos`, `consumidor-painel`) registam o `event_id` em `processed_events`, fazem `commit`, escrevem na consola e só depois fazem `basic_ack`. O risco que sobra (falhar entre o `commit` e a escrita na consola) perde uma linha da consola em vez de a repetir; aceita-se: no painel, a linha seguinte volta a mostrar o estado atual; nos avisos, é uma limitação conhecida, preferível a avisar duas vezes.
+   Nunca se gera um `event_id` novo para o mesmo facto, por isso uma falha nunca se transforma num aviso ou numa linha do painel repetidos. Os consumidores terminais (`consumidor-avisos`, `consumidor-painel`) registam o `event_id` em `processed_events`, fazem `commit`, escrevem na consola e só depois fazem `basic_ack` (`idempotencia.processar_uma_vez`; as linhas são formatadas antes do registo, para um erro de formatação não deixar o evento marcado como tratado). O risco que sobra (falhar entre o `commit` e a escrita na consola) perde uma linha da consola em vez de a repetir; aceita-se: no painel, a linha seguinte volta a mostrar o estado atual; nos avisos, é uma limitação conhecida, preferível a avisar duas vezes.
 4. **Reconexão Resiliente no Arranque:** Todos os serviços implementam *retry* com *backoff* exponencial na ligação inicial ao host `broker` para tolerar o tempo de arranque do RabbitMQ no `docker-compose`.
 
 ---

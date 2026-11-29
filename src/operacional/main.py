@@ -18,6 +18,7 @@ import sys
 from collections.abc import Callable
 
 from src.common import outbox
+from src.common.consola import kw
 from src.common.envelope import (
     ANOMALIA_CLASSIFICADA,
     CONSUMO_MEDIDO,
@@ -36,12 +37,6 @@ from .saldo import calcular_saldo
 
 PRODUTOR = "servico-operacional"
 FILA = "q.operacional"
-
-
-def _kw(valor: float, sinal: bool = False) -> str:
-    if not sinal:
-        return f"{valor:.3f} kW"
-    return f"{'+' if valor > 0 else '−' if valor < 0 else ''}{abs(valor):.3f} kW"
 
 
 class ServicoOperacional:
@@ -166,8 +161,8 @@ class ServicoOperacional:
             )
         )
         self._escrever(
-            f"[OPERACIONAL] p{n} fechado: produção {_kw(s.producao_total_kw)}, "
-            f"consumo {_kw(s.consumo_total_kw)}, saldo {_kw(s.saldo_kw, sinal=True)}"
+            f"[OPERACIONAL] p{n} fechado: produção {kw(s.producao_total_kw)}, "
+            f"consumo {kw(s.consumo_total_kw)}, saldo {kw(s.saldo_kw, sinal=True)}"
         )
 
         # Máquina de estados do excedente (1.4), na mesma transação do saldo
@@ -221,7 +216,7 @@ class ServicoOperacional:
                         "periodo": n,
                         "producao_telhado_kw": a.producao_kw,
                         "producao_vizinhos": [
-                            {"telhado_id": v, "potencia_kw": kw} for v, kw in a.vizinhos
+                            {"telhado_id": v, "potencia_kw": potencia} for v, potencia in a.vizinhos
                         ],
                         "media_vizinhos_kw": round(a.media_vizinhos_kw, 3),
                         "num_vizinhos": len(a.vizinhos),

@@ -14,6 +14,7 @@ import sys
 
 from src.common.broker import abrir_publicador
 from src.common.config import ConfigInvalida, carregar_config
+from src.common.consola import kw
 from src.common.envelope import (
     CONSUMO_MEDIDO,
     PERIODO_ENCERRADO,
@@ -26,13 +27,6 @@ from src.common.topologia import TopologiaInvalida, carregar_topologia
 
 from .gateway import chave
 from .gerador import CenarioInvalido, carregar_cenario, gerar_eventos, saldos_esperados
-
-
-def _kw(valor: float, sinal: bool = False) -> str:
-    """Formato dos valores na consola: 3 casas decimais; com sinal (+/−) para o saldo."""
-    if not sinal:
-        return f"{valor:.3f} kW"
-    return f"{'+' if valor > 0 else '−' if valor < 0 else ''}{abs(valor):.3f} kW"
 
 
 def _linha(evento: Envelope, contadas: set, fechados: set, leituras_periodo: list[int]) -> str | None:
@@ -95,8 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[SIMULADOR] {len(eventos)} eventos publicados. Saldos esperados:", flush=True)
     for s in saldos_esperados(eventos):
         print(
-            f"[SIMULADOR] esperado p{s.periodo} | produção {_kw(s.producao_total_kw)} | "
-            f"consumo {_kw(s.consumo_total_kw)} | saldo {_kw(s.saldo_kw, sinal=True)}",
+            f"[SIMULADOR] esperado p{s.periodo} | produção {kw(s.producao_total_kw)} | "
+            f"consumo {kw(s.consumo_total_kw)} | saldo {kw(s.saldo_kw, sinal=True)}",
             flush=True,
         )
     return 0
