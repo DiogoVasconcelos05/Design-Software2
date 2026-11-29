@@ -706,6 +706,7 @@ Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa
 | Falha | O que acontece | Efeito no resto do sistema |
 | :--- | :--- | :--- |
 | Modelo lento ou com *timeout* | Até 2 novas tentativas (2.4.4); depois, regra sem IA (3.4), com `origem = fallback` | Nenhum: F1 e F2 não passam pela triagem |
+| Modelo inacessível (erro de rede, endereço inexistente, outro 4xx, 5xx) | Sem novas tentativas (3.6): regra sem IA logo, com `origem = fallback` e o motivo (`rede`, `http_4xx`, `http_5xx`) em `decisoes`. É o caso demonstrado no F4 | Nenhum |
 | Limite de pedidos (HTTP 429) | Intervalo mínimo entre chamadas, novas tentativas com `Retry-After`; depois, regra sem IA | Nenhum |
 | Resposta inválida (não é JSON, causa fora da lista, campos a mais) | Validação falha (3.3) → regra sem IA; motivo guardado em `decisoes` | Nenhum |
 | Resposta válida mas errada (ou manipulada por injeção) | Publica-se a causa; a ação continua limitada às três da tabela (1.4) e a mensagem ao membro é texto fixo | Pior caso: um aviso de limpeza ou um pedido de intervenção a mais, ou um em falta. O modelo nunca consegue executar outra ação |
