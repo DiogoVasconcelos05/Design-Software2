@@ -254,7 +254,7 @@ def analisar(corpo: bytes | str) -> Envelope:
     """Bytes recebidos → `Envelope`. Qualquer problema de formato lança `MensagemInvalida`."""
     try:
         bruto = json.loads(corpo)
-    except (UnicodeDecodeError, json.JSONDecodeError) as erro:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as erro:
         raise MensagemInvalida(f"JSON malformado: {erro}") from erro
     if not isinstance(bruto, dict):
         raise MensagemInvalida("o envelope tem de ser um objeto JSON")

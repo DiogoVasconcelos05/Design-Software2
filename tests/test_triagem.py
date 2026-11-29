@@ -251,6 +251,7 @@ def test_timeout_tres_vezes_desiste_com_espera_exponencial():
 
 @pytest.mark.parametrize("resposta, motivo", [
     (httpx.ConnectError("dns"), "rede"),
+    (httpx.InvalidURL("Invalid IPv6 URL"), "rede"),             # MODELO_ENDPOINT mal escrito
     (Resposta(401), "http_4xx"),
     (Resposta(503), "http_5xx"),
 ])

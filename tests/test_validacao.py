@@ -40,6 +40,7 @@ def test_nao_e_json(texto):
     '{"causa": "sombra", "justificacao": 42}',                                           # tipo errado
     '{"causa": "sombra", "justificacao": "' + "x" * 501 + '"}',                         # > 500
     '["sombra"]',
+    '{"causa": "sombra", "justificacao": "x", "causa": "avaria"}',                       # chave repetida
 ])
 def test_esquema_invalido(texto):
     v = validar(texto)

@@ -110,9 +110,10 @@ def correr_caso(caso: dict[str, Any], modelo: Modelo, topologia: Topologia, prod
             outbox.drenar(con_op, publicar)
             if rk == ANOMALIA_CLASSIFICADA and e.dados.telhado_id == telhado:
                 classificadas.append(e)
+                # As linhas vêm só do processamento deste anomalia.classificada.
                 for linha in linhas:
                     for prefixo, acao in PREFIXO_ACAO.items():
-                        if linha.startswith(prefixo) and telhado in linha:
+                        if linha.startswith(prefixo):
                             r.acao = acao
 
     if len(classificadas) != 1:

@@ -213,8 +213,11 @@ def correr_consumidor(
     except KeyboardInterrupt:
         canal.stop_consuming()
     finally:
-        if ligacao.is_open:
-            ligacao.close()
+        try:
+            if ligacao.is_open:
+                ligacao.close()
+        except Exception:  # noqa: BLE001 — a ligação já pode estar partida; o erro original é que conta
+            pass
 
 
 def abrir_publicador(config: Config) -> tuple[pika.BlockingConnection, Publicador]:
