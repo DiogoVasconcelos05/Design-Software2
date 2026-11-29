@@ -6,8 +6,6 @@ Membros do Grupo:
 * Diogo Vasconcelos nº61809
 * Rodrigo Santos nº61825
 
-Bairro Solar (Trabalho Prático 2). A especificação está em [ARCHITECTURE.md](ARCHITECTURE.md).
-
 ## Ferramentas e modelos
 
 * Para crítica da especificação foi usado o Gemini flash 3.6 e Claude Opus 5.5.
@@ -16,7 +14,7 @@ Bairro Solar (Trabalho Prático 2). A especificação está em [ARCHITECTURE.md]
 
 ## Como correr
 
-Precisa de Docker. Copiar `.env.example` para `.env` e pôr a chave do Groq (`MODELO_API_KEY`).
+Docker necessário. Copiar `.env.example` para `.env` e pôr a chave do Groq (`MODELO_API_KEY`).
 
 Cada cenário corre sobre volumes limpos:
 
