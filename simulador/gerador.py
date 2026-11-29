@@ -14,6 +14,7 @@ Ordem de publicação em cada período N:
 from __future__ import annotations
 
 import json
+import math
 import random
 import uuid
 from collections import defaultdict
@@ -277,8 +278,8 @@ def saldos_esperados(eventos: list[Envelope]) -> list[SaldoEsperado]:
     """
     contadas: set[tuple[str, int]] = set()
     fechados: list[int] = []
-    producao: dict[int, float] = defaultdict(float)
-    consumo: dict[int, float] = defaultdict(float)
+    producao: dict[int, list[float]] = defaultdict(list)
+    consumo: dict[int, list[float]] = defaultdict(list)
 
     for e in eventos:
         if e.tipo == PERIODO_ENCERRADO:
@@ -289,10 +290,11 @@ def saldos_esperados(eventos: list[Envelope]) -> list[SaldoEsperado]:
                 continue  # duplicado, ou atrasado (vai para a auditoria)
             contadas.add(k)
             destino = producao if e.tipo == PRODUCAO_MEDIDA else consumo
-            destino[e.dados.periodo] += e.dados.potencia_kw
+            destino[e.dados.periodo].append(e.dados.potencia_kw)
 
     resultado = []
     for n in fechados:
-        p, c = round(producao[n], 3), round(consumo[n], 3)
-        resultado.append(SaldoEsperado(n, p, c, round(producao[n] - consumo[n], 3)))
+        # fsum, como o servico-operacional: a soma não depende da ordem das leituras
+        p, c = math.fsum(producao[n]), math.fsum(consumo[n])
+        resultado.append(SaldoEsperado(n, round(p, 3), round(c, 3), round(p - c, 3) + 0.0))
     return resultado
