@@ -1,0 +1,96 @@
+# Bairro Solar — broker + 4 serviços; o simulador corre à parte (profile "sim").
+#
+#   docker compose down -v                                    # cada cenário começa de volumes limpos
+#   docker compose up -d --build
+#   docker compose run --rm simulador simulador/cenarios/demo.json
+#
+# Consola do RabbitMQ: http://localhost:15672 (guest/guest).
+
+x-servico: &servico
+  build: .
+  image: bairro-solar
+  depends_on:
+    broker:
+      condition: service_healthy
+  restart: unless-stopped
+
+x-ambiente: &ambiente
+  BROKER_HOST: broker
+  BROKER_PORT: "5672"
+  EXCHANGE: bairro_solar.events
+  TOPOLOGIA_PATH: config/topologia.json
+
+services:
+  broker:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 10s
+
+  servico-operacional:
+    <<: *servico
+    command: ["python", "-m", "src.operacional.main"]
+    environment:
+      <<: *ambiente
+      PRODUCAO_MIN_KW: "0.1"
+    volumes:
+      - ./config:/app/config:ro
+      - operacional-data:/data
+
+  servico-triagem:
+    <<: *servico
+    command: ["python", "-m", "src.triagem.main"]
+    env_file:
+      - path: .env          # MODELO_API_KEY (nunca no repositório nem aqui)
+        required: false
+    environment:
+      <<: *ambiente
+      MODELO_PROVIDER: ${MODELO_PROVIDER:-openai_compat}
+      MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}
+      MODELO_NOME: ${MODELO_NOME:-openai/gpt-oss-120b}
+      MODELO_TEMPERATURA: ${MODELO_TEMPERATURA:-0}
+      MODELO_TIMEOUT_S: ${MODELO_TIMEOUT_S:-20}
+      MODELO_INTERVALO_MIN_S: ${MODELO_INTERVALO_MIN_S:-5}
+    volumes:
+      - ./config:/app/config:ro
+      - triagem-data:/data
+
+  consumidor-avisos:
+    <<: *servico
+    command: ["python", "-m", "src.avisos.main"]
+    environment:
+      <<: *ambiente
+    volumes:
+      - avisos-data:/data
+
+  consumidor-painel:
+    <<: *servico
+    command: ["python", "-m", "src.painel.main"]
+    environment:
+      <<: *ambiente
+    volumes:
+      - painel-data:/data
+
+  simulador:
+    <<: *servico
+    profiles: ["sim"]
+    restart: "no"
+    entrypoint: ["python", "-m", "simulador.main"]
+    command: ["simulador/cenarios/demo.json"]
+    environment:
+      <<: *ambiente
+    volumes:
+      - ./config:/app/config:ro
+      - ./simulador/cenarios:/app/simulador/cenarios:ro
+
+volumes:
+  operacional-data:
+  triagem-data:
+  avisos-data:
+  painel-data:

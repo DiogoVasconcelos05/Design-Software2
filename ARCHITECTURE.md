@@ -229,12 +229,14 @@ docker compose run --rm simulador simulador/cenarios/demo.json        # corre um
 **Cada cenário corre sobre volumes limpos.** Todos os cenários começam no período 0, e os serviços guardam o estado (períodos fechados, `processed_events`, estado do excedente e dos telhados) nos seus volumes. Correr um segundo cenário sobre os mesmos volumes faria com que todas as leituras fossem tratadas como duplicadas ou atrasadas. Por isso, antes de cada cenário faz-se `docker compose down -v` e `docker compose up -d --build`. O `down -v` apaga também a tabela `decisoes` da triagem (3.5); para a guardar antes, `docker compose cp servico-triagem:/data/triagem.db ./`. Os evals não são afetados: correm em processo (3.7).
 
 * No `docker-compose.yml`, o `broker` tem um *healthcheck* (`rabbitmq-diagnostics -q ping`).
-* Os serviços têm `depends_on: [broker]` e voltam a tentar a ligação enquanto o RabbitMQ não estiver pronto (2.3).
+* Os serviços têm `depends_on: broker: condition: service_healthy` e, além disso, voltam a tentar a ligação enquanto o RabbitMQ não estiver pronto (2.3), o que também cobre um reinício do *broker*.
 * O `simulador` está no *profile* `sim`, para não arrancar com `up`.
 * `config/` é montado só de leitura em todos os contentores.
 * Cada serviço tem o seu volume em `/data` (apagado com `docker compose down -v` antes de cada cenário, ver acima).
 * Os serviços têm `restart: unless-stopped`: se um processo terminar por um erro inesperado, o Docker reinicia-o e o RabbitMQ reentrega a mensagem que não foi confirmada (2.1).
-* As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}`), para se poderem mudar na linha de comando (F4).
+* As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}`), para se poderem mudar na linha de comando (F4). Em bash: `MODELO_ENDPOINT=http://modelo.invalid docker compose up -d`; em PowerShell: `$env:MODELO_ENDPOINT="http://modelo.invalid"; docker compose up -d` (e `Remove-Item Env:MODELO_ENDPOINT` para voltar ao Groq).
+* A chave vem de `env_file: [{path: .env, required: false}]` (Docker Compose ≥ 2.24). O `.dockerignore` deixa de fora `.env`, `.git`, `data/` e `*.db`, por isso a chave nunca entra na imagem.
+* Os testes também correm dentro da imagem, sem *broker*: `docker compose run --rm --no-deps servico-operacional pytest -q`.
 
 #### Variáveis de ambiente
 
