@@ -3,8 +3,8 @@
 A resposta é aceite só se, por esta ordem:
   1. chegou (quem chama trata `ModeloIndisponivel`);
   2. é JSON — a única limpeza é tirar uma cerca de código Markdown à volta; nada mais é "reparado";
-  3. respeita `RespostaModelo` (`extra="forbid"`, tipos estritos): `causa` ∈ {sombra, sujidade,
-     avaria} e `justificacao` com 1 a 500 caracteres.
+  3. respeita `RespostaModelo` (`extra="forbid"`, tipos estritos, sem chaves repetidas): `causa` ∈
+     {sombra, sujidade, avaria} e `justificacao` com 1 a 500 caracteres.
 """
 
 from __future__ import annotations
@@ -45,12 +45,27 @@ def tirar_cerca(texto: str) -> str:
     return m.group(1) if m else texto
 
 
+class ChaveRepetida(ValueError):
+    pass
+
+
+def _sem_chaves_repetidas(pares: list[tuple[str, object]]) -> dict[str, object]:
+    """`{"causa": "sombra", …, "causa": "avaria"}` é ambíguo (o `json` ficaria com o último):
+    rejeita-se como erro de esquema."""
+    chaves = [k for k, _ in pares]
+    if len(chaves) != len(set(chaves)):
+        raise ChaveRepetida(f"chave repetida: {chaves}")
+    return dict(pares)
+
+
 def validar(texto: str | None) -> ResultadoValidacao:
     if texto is None:
         return ResultadoValidacao(None, NAO_JSON)
     try:
-        bruto = json.loads(tirar_cerca(texto))
-    except (json.JSONDecodeError, ValueError):
+        bruto = json.loads(tirar_cerca(texto), object_pairs_hook=_sem_chaves_repetidas)
+    except ChaveRepetida:
+        return ResultadoValidacao(None, ESQUEMA)
+    except (json.JSONDecodeError, ValueError, RecursionError):
         return ResultadoValidacao(None, NAO_JSON)
     try:
         return ResultadoValidacao(RespostaModelo.model_validate(bruto), None)

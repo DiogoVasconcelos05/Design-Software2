@@ -3,8 +3,8 @@
 * `Modelo` — o resto do código só conhece isto: `completar(sistema, utilizador) -> RespostaBruta`.
 * `ModeloOpenAICompat` — pedido *chat completions* a qualquer API compatível com OpenAI (Groq por
   omissão). Garante um intervalo mínimo entre chamadas; em HTTP 429 ou *timeout* tenta no máximo
-  mais 2 vezes, com espera exponencial (ou `Retry-After`). Erro de rede, outro 4xx ou 5xx: desiste
-  logo. Quando desiste, lança `ModeloIndisponivel(motivo, tentativas)`.
+  mais 2 vezes, com espera exponencial (ou `Retry-After`). Erro de rede (incluindo um endereço mal
+  escrito), outro 4xx ou 5xx: desiste logo. Quando desiste, lança `ModeloIndisponivel(motivo, tentativas)`.
 * `ModeloFalso` — guião fixo, sem rede; usado nos testes e nos evals por omissão.
 
 A espera é feita por `dormir`, que no serviço é `connection.sleep` do pika, para não bloquear o
@@ -14,6 +14,7 @@ A espera é feita por `dormir`, que no serviço é `connection.sleep` do pika, p
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,10 +56,15 @@ class Modelo(Protocol):
 
 def _retry_after(cabecalhos: Mapping[str, str]) -> float | None:
     valor = cabecalhos.get("retry-after") or cabecalhos.get("Retry-After")
+    if valor is None:
+        return None
     try:
-        return min(max(float(valor), 0.0), RETRY_AFTER_MAX_S) if valor is not None else None
+        segundos = float(valor)
     except ValueError:
         return None  # formato de data HTTP: usa-se a espera exponencial
+    if not math.isfinite(segundos):
+        return None
+    return min(max(segundos, 0.0), RETRY_AFTER_MAX_S)
 
 
 def _conteudo(corpo: Any) -> str | None:
@@ -134,7 +140,9 @@ class ModeloOpenAICompat:
                 resposta = self.cliente.post(self.endpoint, json=corpo, headers=cabecalhos, timeout=self.timeout_s)
             except httpx.TimeoutException:
                 motivo, status = TIMEOUT, None
-            except httpx.TransportError:
+            except (httpx.HTTPError, httpx.InvalidURL):
+                # Erro de transporte (DNS, ligação recusada, TLS, …) ou um MODELO_ENDPOINT mal escrito:
+                # sem novas tentativas, a triagem usa logo a regra sem IA (F4).
                 raise ModeloIndisponivel(REDE, tentativa) from None
             else:
                 latencia = int((self.relogio() - inicio) * 1000)
