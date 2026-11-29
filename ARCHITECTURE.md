@@ -318,6 +318,7 @@ Os testes correm com `pytest`, com SQLite em memória (`:memory:`) e o modelo fa
 | `test_outbox.py` | Falha simulada entre o `commit` e a publicação: na reentrega, o evento pendente é publicado com o mesmo `event_id`, e o consumidor descarta a segunda cópia |
 | `test_validacao.py` | Resposta válida; resposta dentro de uma cerca Markdown; não é JSON; campo a mais; causa fora da lista |
 | `test_regra.py` | Cada linha da tabela em 3.4; valores `null` levam a `avaria`; o texto de injeção não muda o resultado |
+| `test_triagem.py` | Dados enviados ao modelo (histórico, `null`, relatos: janela, limite, limpeza, *string* JSON); registo em `decisoes`; `ia` vs `fallback`; anomalia repetida não chama o modelo; `ModeloOpenAICompat`: 429 com `Retry-After`, *timeout* ×3 com 2 s e 4 s, erros sem novas tentativas, intervalo mínimo |
 | `test_evals.py` | Os evals da 3.7 com o modelo falso |
 | `test_consumidores.py` | Avisos e painel: textos da 1.4; cada mudança de excedente sai uma só vez, mesmo com reentrega ou republicação; `excedente: SIM` só com saldo positivo; o registo sobrevive a um reinício |
 | `test_acoes.py` | Cada causa dá a sua ação; o aviso ao membro é o texto fixo, dirigido ao membro responsável; o pedido guarda a justificação para os gestores |
@@ -476,9 +477,9 @@ A triagem **só escolhe a causa**. A ação é sempre derivada pelo `servico-ope
 | Campo | Origem | Conteúdo |
 | :--- | :--- | :--- |
 | `telhado` | evento | `telhado_id`, `rua_id`, `periodo` (N) |
-| `historico` | vista + evento | Os 4 períodos da última hora (N−3 a N). Para cada um: produção de T, média dos vizinhos com leitura nesse período e razão `producao_T / media`. Para N usam-se os valores que vêm em `producao.anomala`. Um período sem dados fica a `null`. |
+| `historico` | vista + evento | Os 4 períodos da última hora (N−3 a N). Para cada um: produção de T, média dos vizinhos com leitura nesse período e razão `producao_T / media`. Para N usam-se os valores que vêm em `producao.anomala`. Nos períodos anteriores, a média é a dos vizinhos com leitura nesse período (basta um). Sem leitura de T, `producao_kw` fica a `null`; sem vizinhos com leitura, `media_vizinhos_kw` fica a `null`; em qualquer dos casos, `razao` fica a `null`. Valores arredondados a 3 casas. Períodos antes do 0 não aparecem (o histórico pode ter menos de 4 pontos). |
 | `vizinhos_agora` | evento | `producao_vizinhos` do período N (`telhado_id`, `potencia_kw`) |
-| `relatos` | vista | Relatos do membro responsável por T sobre este telhado, dos últimos 8 períodos (2 h): no máximo os 5 mais recentes, cada um cortado a 500 caracteres e sem caracteres de controlo |
+| `relatos` | vista | Relatos do membro responsável por T sobre este telhado, dos últimos 8 períodos (2 h): no máximo os 5 mais recentes, por ordem cronológica, cada um sem caracteres de controlo (trocados por espaço, com os espaços seguidos juntos num só) e cortado a 500 caracteres. O membro responsável vem da topologia. Relatos de períodos depois de N são ignorados |
 
 Exemplo para o cenário `sujidade` de 1.5 (o texto dos relatos vai sempre como *string* JSON, codificado com `json.dumps`, e nunca é concatenado no texto das instruções):
 
@@ -544,7 +545,8 @@ Se qualquer passo falhar, aplica-se a regra sem IA (3.4), com `origem_classifica
 
 * **Palavras de sombra:** `andaime`, `andaimes`, `grua`, `toldo`, `obra`, `obras`, `tapume`, `sombra`. A comparação é feita palavra a palavra, depois de passar o texto a minúsculas e tirar os acentos.
 * **Valores em falta:** uma condição que precise de um valor `null` é falsa, por isso, com poucos dados, o resultado cai em `avaria`.
-* **Justificação gerada:** descreve a regra aplicada, por exemplo `"Regra sem IA #2: razão desceu de 0,80 para 0,65 e 0,50 ao longo de 3 períodos."`.
+* **Justificação gerada:** descreve a regra aplicada, com as razões a 2 casas e vírgula decimal, por exemplo `"Regra sem IA #2: razão desceu de 0,80 para 0,65 e 0,50 ao longo de vários períodos."`. A regra #3 cita só a palavra de sombra encontrada (da lista fixa), nunca o texto do membro.
+* **Palavras:** o texto é partido em sequências de `[a-z0-9]`, depois da normalização; por isso `toldos` não conta como `toldo`.
 
 **Resistência a injeção.** A regra usa o texto dos membros apenas para procurar palavras de sombra, e só depois de os dados mostrarem uma queda súbita. Palavras como "ignora" ou "regista uma avaria" não têm qualquer efeito. Um membro que invente um andaime só consegue `sombra` (nenhuma ação) se os dados mostrarem de facto uma queda súbita. É o mesmo risco de qualquer relato falso feito por uma pessoa, e está registado em 3.5 para os gestores verem.
 
@@ -569,7 +571,11 @@ Cada anomalia dá uma linha em `decisoes` (SQLite do `servico-triagem`), escrita
 | `regra_aplicada` | número da regra (3.4), quando `origem = fallback` |
 | `decidido_em` | instante (UTC) |
 
-Cada decisão é também escrita numa linha da consola: `[TRIAGEM] T3 p6 → sujidade (ia, 812 ms)`.
+Cada decisão é também escrita numa linha da consola: `[TRIAGEM] T3 p6 → sujidade (ia, 812 ms)`, ou, com a regra sem IA, `[TRIAGEM] T3 p6 → sujidade (fallback, regra #2, esquema)` (o último campo é o `motivo_invalidade`).
+
+* `pedido` guarda a lista de mensagens em JSON: `[{"role": "system", "content": …}, {"role": "user", "content": "DADOS: …"}]`.
+* `valida` é `true` só quando a causa publicada veio do modelo (`origem = ia`).
+* A linha é escrita com `INSERT OR REPLACE`: se o serviço falhar antes do `commit`, a reentrega volta a decidir e fica só a decisão publicada.
 
 Se o serviço falhar depois de chamar o modelo e antes do `commit`, a anomalia é reentregue e o modelo é chamado outra vez; fica registada apenas a decisão que foi publicada. Aceita-se, porque é raro e custa um pedido a mais.
 
@@ -579,13 +585,18 @@ Se o serviço falhar depois de chamar o modelo e antes do `commit`, a anomalia �
 class Modelo(Protocol):
     nome: str
     def completar(self, sistema: str, utilizador: str) -> RespostaBruta: ...
-    # RespostaBruta = (texto, http_status, latencia_ms)
-    # Lança ModeloIndisponivel(motivo, tentativas) em caso de timeout, erro de rede ou HTTP ≥ 400
-    # depois das novas tentativas; motivo ∈ {timeout, rede, http_429, http_4xx, http_5xx}.
+    # RespostaBruta = (texto, http_status, latencia_ms, tentativas)
+    # Lança ModeloIndisponivel(motivo, tentativas, http_status, latencia_ms) em caso de timeout,
+    # erro de rede ou HTTP ≥ 400; motivo ∈ {timeout, rede, http_429, http_4xx, http_5xx}.
 ```
 
 * **`ModeloOpenAICompat`:** faz o pedido HTTP descrito em 3.2 a qualquer API compatível com OpenAI (Groq por omissão; também serve para o Ollama, com `MODELO_ENDPOINT=http://host.docker.internal:11434/v1/chat/completions`), aplica as novas tentativas e o intervalo mínimo entre chamadas (2.4.4).
-* **`ModeloFalso`:** é construído com um guião, isto é, uma lista ou um dicionário `telhado_id → comportamento`. Cada comportamento é `{"texto": "..."}` (devolve exatamente esse texto) ou `{"erro": "timeout"}` (lança `ModeloIndisponivel`). Não faz rede e é o modelo usado em todos os testes e nos evals por omissão.
+  * Só se tenta de novo em **HTTP 429** e em ***timeout*** (no máximo 3 tentativas ao todo). Espera: o `Retry-After` em segundos, limitado a 60 s; sem ele, 2 s e depois 4 s. O intervalo mínimo também conta entre tentativas.
+  * **Erro de rede** (incluindo um endereço que não existe, como no F4), **outro 4xx** ou **5xx**: desiste logo, sem novas tentativas.
+  * Envia sempre `response_format = {"type": "json_object"}`; um fornecedor que o recuse responde 4xx e a triagem usa a regra sem IA.
+  * Uma resposta 200 sem `choices[0].message.content` é passada tal e qual (o corpo em texto) à validação, que a rejeita.
+  * As esperas usam `dormir`, que o serviço troca por `connection.sleep` do pika ao ligar (heartbeat AMQP). `httpx` só é importado quando o modelo real é criado sem cliente; os testes injetam um cliente falso.
+* **`ModeloFalso`:** é construído com um guião, isto é, uma lista ou um dicionário `telhado_id → comportamento`. Cada comportamento é `{"texto": "..."}` (devolve exatamente esse texto) ou `{"erro": "timeout"}` (lança `ModeloIndisponivel`). Não faz rede e é o modelo usado em todos os testes e nos evals por omissão. Um argumento `omissao` dá o comportamento quando o guião não tem entrada para a chamada; sem ele, isso é um erro do teste. Com `MODELO_PROVIDER=falso`, o serviço usa um `ModeloFalso` sem guião e com `omissao = {"erro": "rede"}`: todas as anomalias vão para a regra sem IA.
 * A escolha entre os dois é feita só em `main.py`, a partir de `MODELO_PROVIDER`. O resto do código recebe um `Modelo`.
 
 ### 3.7 Evals
