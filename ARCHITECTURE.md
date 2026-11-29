@@ -207,15 +207,18 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 #### Como arranca (`docker compose up` + um comando)
 
 ```bash
+docker compose down -v                                                # começa de volumes limpos
 docker compose up -d --build                                          # broker + 4 serviços
 docker compose run --rm simulador simulador/cenarios/demo.json        # corre um cenário
 ```
+
+**Cada cenário corre sobre volumes limpos.** Todos os cenários começam no período 0, e os serviços guardam o estado (períodos fechados, `processed_events`, estado do excedente e dos telhados) nos seus volumes. Correr um segundo cenário sobre os mesmos volumes faria com que todas as leituras fossem tratadas como duplicadas ou atrasadas. Por isso, antes de cada cenário faz-se `docker compose down -v` e `docker compose up -d --build`. O `down -v` apaga também a tabela `decisoes` da triagem (3.5); para a guardar antes, `docker compose cp servico-triagem:/data/triagem.db ./`. Os evals não são afetados: correm em processo (3.7).
 
 * No `docker-compose.yml`, o `broker` tem um *healthcheck* (`rabbitmq-diagnostics -q ping`).
 * Os serviços têm `depends_on: [broker]` e voltam a tentar a ligação enquanto o RabbitMQ não estiver pronto (2.3).
 * O `simulador` está no *profile* `sim`, para não arrancar com `up`.
 * `config/` é montado só de leitura em todos os contentores.
-* Cada serviço tem o seu volume em `/data`.
+* Cada serviço tem o seu volume em `/data` (apagado com `docker compose down -v` antes de cada cenário, ver acima).
 * Os serviços têm `restart: unless-stopped`: se um processo terminar por um erro inesperado, o Docker reinicia-o e o RabbitMQ reentrega a mensagem que não foi confirmada (2.1).
 * As variáveis do modelo usam substituição do Compose (`MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}`), para se poderem mudar na linha de comando (F4).
 
@@ -300,7 +303,7 @@ Os testes correm com `pytest`, com SQLite em memória (`:memory:`) e o modelo fa
 | **F1 — Saldo** | `simulador/cenarios/demo.json` tem duplicados e leituras atrasadas. A consola mostra `duplicado ignorado` e `leitura atrasada → auditoria`, e os saldos do painel coincidem com os esperados impressos pelo simulador. |
 | **F2 — Excedente** | O `demo.json` faz o saldo passar de negativo a positivo e voltar a negativo. `consumidor-avisos` e `consumidor-painel` mostram cada início e cada fim uma única vez. As filas `q.avisos` e `q.painel` aparecem na consola do RabbitMQ (http://localhost:15672). |
 | **F3 — Triagem** | Os cenários `sombra`, `sujidade`, `avaria` e `injecao`, corridos com o sistema completo e com `python -m evals.run_evals --modelo real`, dão a causa e a ação certas. A injeção não muda a decisão (3.7). |
-| **F4 — Modelo em baixo** | `MODELO_ENDPOINT=http://modelo.invalid docker compose up -d servico-triagem` e repetir o `demo.json`: F1 e F2 não mudam, e a triagem publica com `origem_classificacao = "fallback"`. |
+| **F4 — Modelo em baixo** | Com o modelo apontado para um endereço inexistente, sobre volumes limpos: `docker compose down -v && MODELO_ENDPOINT=http://modelo.invalid docker compose up -d --build`. Corre-se o `demo.json`: os saldos e o excedente são iguais aos do F1 e F2. Depois, de novo sobre volumes limpos e com o mesmo `MODELO_ENDPOINT`, corre-se o `modelo_em_baixo.json`: a anomalia de T3 é classificada pela regra sem IA (`origem_classificacao = "fallback"`, regra #1, `avaria`) e é registado o pedido de intervenção. |
 
 
 ## 2. Eventos
