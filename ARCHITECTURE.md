@@ -161,7 +161,7 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 ├── config/
 │   └── topologia.json        # 1.4
 ├── src/
-│   ├── comum/                # biblioteca partilhada; NÃO é um componente
+│   ├── common/                # biblioteca partilhada; NÃO é um componente
 │   │   ├── config.py         # leitura das variáveis de ambiente
 │   │   ├── broker.py         # ligação com retry/backoff, exchange, filas, DLX, publish com confirms
 │   │   ├── envelope.py       # modelos pydantic do envelope e dos `dados` (2.2)
