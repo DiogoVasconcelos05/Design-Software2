@@ -531,7 +531,7 @@ Não decides nenhuma ação; só a causa.
 Em caso de dúvida, escolhe "avaria".
 
 Responde APENAS com um objeto JSON, sem mais texto:
-{"causa": "sombra" | "sujidade" | "avaria", "justificacao": "<frase curta em português, até 300 caracteres>"}
+{"causa": "sombra" | "sujidade" | "avaria", "justificacao": "<frase curta em português, até 500 caracteres>"}
 ```
 
 A mensagem do utilizador é `DADOS:` seguido do JSON da 3.1.
@@ -689,7 +689,7 @@ Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa
   * **Consistência imediata.** O painel e a triagem veem os dados com algum atraso (consistência eventual); por exemplo, a vista da triagem pode estar atrás do operacional. Resolveu-se mandando a fotografia em `producao.anomala` (2.1).
   * **Simplicidade.** Entrega *at-least-once* obriga a duplicados, ordem e idempotência (2.3, 2.4): *outbox*, `event_id` determinísticos e `processed_events` não existiriam com uma chamada de função.
   * **Depuração.** Não há uma pilha de chamadas para seguir. Compensa-se com o `causation_id` (2.2), a tabela `decisoes` (3.5) e as linhas na consola.
-  * **Mais peças a correr:** o *broker* e cinco contentores, em vez de um só processo.
+  * **Mais peças a correr:** o *broker* e mais cinco contentores de aplicação, em vez de um só processo.
 
 ### D2 — Topologia *broker* (sem *mediator*)
 
