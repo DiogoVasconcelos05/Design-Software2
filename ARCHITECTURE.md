@@ -65,7 +65,7 @@ O ficheiro `config/topologia.json` descreve ruas, telhados, casas e membros. É 
 
 * Cada telhado tem um **membro responsável** (`membro_id`). É a ele que se dirige o aviso de limpeza, e são os seus relatos que a triagem considera.
 * A topologia é configuração, não um componente: ler este ficheiro não conta como "chamar outro componente", por isso a regra da triagem continua cumprida.
-* Ao arrancar, cada serviço valida o ficheiro e termina com erro se falhar: identificadores únicos, cada rua com pelo menos 4 telhados, todas as referências existentes.
+* Ao arrancar, cada serviço valida o ficheiro e termina com erro se falhar: identificadores únicos, cada rua com pelo menos 4 telhados, todas as referências existentes (cada telhado listado na sua rua e com o `rua_id` dessa rua; cada casa num prédio que tenha telhados).
 * Escala por omissão: 3 ruas × 4 telhados (12 telhados), 4 prédios (um gateway cada) e 20 casas.
 
 #### Períodos e valores
@@ -77,7 +77,7 @@ O ficheiro `config/topologia.json` descreve ruas, telhados, casas e membros. É 
 
 Ao processar `periodo.encerrado` N, com as leituras de N recebidas até esse momento e já sem duplicados:
 
-* `producao_total_kw` = soma das `producao.medida` de N; `consumo_total_kw` = soma das `consumo.medido` de N. Uma origem sem leitura não entra na soma.
+* `producao_total_kw` = soma das `producao.medida` de N; `consumo_total_kw` = soma das `consumo.medido` de N. Uma origem sem leitura não entra na soma. As somas usam `math.fsum`, para não dependerem da ordem em que as leituras são lidas.
 * `saldo_kw = producao_total_kw − consumo_total_kw`, arredondado a 3 casas decimais.
 * `saldo.calculado` é publicado em todos os períodos, mesmo sem leituras (totais e saldo a 0).
 
@@ -92,7 +92,7 @@ Ao processar `periodo.encerrado` N, com as leituras de N recebidas até esse mom
 
 * O estado inicial é `sem_excedente`. Saldo exatamente 0 **não** é excedente.
 * O estado fica em `estado_excedente(id = 1, estado, ultimo_periodo)`, gravado na mesma transação do saldo (2.3), por isso sobrevive a reinícios.
-* A máquina só avança se `N > ultimo_periodo`. Um `periodo.encerrado` de um período anterior (fora de ordem) tem o seu saldo calculado e publicado, mas não altera o estado do excedente; fica registado na consola.
+* A máquina só avança se `N > ultimo_periodo`. Um `periodo.encerrado` de um período anterior (fora de ordem) tem o seu saldo calculado e publicado, mas não altera o estado do excedente nem corre a deteção de anomalias (o estado dos telhados é por transição, 2.4.5, e não pode recuar); fica registado na consola.
 
 #### Deteção de anomalias
 
@@ -101,7 +101,7 @@ Ao processar `periodo.encerrado` N, depois do saldo, e só com as leituras de N 
 1. **T sem leitura em N:** não é avaliado; uma leitura em falta é um problema de comunicação, não de produção. Também não conta como vizinho de ninguém.
 2. **Vizinhos de T** = os outros telhados da mesma rua com leitura em N. Se forem menos de 3, T não é avaliado.
 3. `media_vizinhos_kw` = média simples desses vizinhos. Se `media_vizinhos_kw < PRODUCAO_MIN_KW` (por omissão 0,1 kW, ex.: de noite), T não é avaliado, para não comparar zeros nem dividir por zero.
-4. **T é anómalo** ⇔ `producao_T ≤ 0,6 × media_vizinhos_kw` (40% ou mais abaixo). `desvio_percentual = (media − producao_T) / media × 100`.
+4. **T é anómalo** ⇔ `producao_T ≤ 0,6 × media_vizinhos_kw` (40% ou mais abaixo), comparado com uma tolerância de `1e-9`, para que exatamente 40% abaixo conte como anomalia apesar dos erros de vírgula flutuante. `desvio_percentual = (media − producao_T) / media × 100`.
 5. As transições normal ↔ anómalo, e o momento em que se publica `producao.anomala`, seguem 2.4.5. Um telhado não avaliado mantém o estado.
 
 **A rua inteira em baixo não gera anomalia**, sem precisar de regra extra: cada telhado é comparado com os vizinhos *no mesmo período*. Se todos descem juntos (nuvens, fim do dia), nenhum fica 40% abaixo da média dos outros.
@@ -114,7 +114,7 @@ Ao processar `periodo.encerrado` N, depois do saldo, e só com as leituras de N 
 | `sujidade` | Avisar o membro responsável (`avisar_membro`) | `[AVISO → M3] O painel do telhado T3 está a produzir menos do que os vizinhos. Por favor, limpe-o.` |
 | `avaria` | Registar pedido de intervenção (`registar_pedido`; linha em `pedidos_intervencao`) | `[PEDIDO DE INTERVENÇÃO #7] Telhado T3, período 12 — tratado pelos gestores.` |
 
-A mensagem ao membro é um texto fixo no código; o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores. `pedidos_intervencao` tem `UNIQUE(telhado_id, periodo)`, por isso a mesma anomalia nunca gera dois pedidos.
+A mensagem ao membro é um texto fixo no código, e o destinatário é o membro responsável pelo telhado segundo a topologia (não o `membro_id` que vem no evento); o texto do modelo (`justificacao`) **nunca** chega ao membro. A justificação só aparece no pedido de intervenção, que é lido pelos gestores. `pedidos_intervencao` tem `UNIQUE(telhado_id, periodo)`, por isso a mesma anomalia nunca gera dois pedidos.
 
 #### Outras saídas na consola
 
@@ -129,6 +129,14 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 | `servico-operacional` | leitura duplicada | `[OPERACIONAL] duplicado ignorado: T2 p3` |
 | `servico-operacional` | leitura atrasada | `[OPERACIONAL] leitura atrasada → auditoria: C5 p2` |
 | `servico-operacional` | anomalia detetada | `[OPERACIONAL] anomalia: T3 p6 (1.49 kW vs média 2.99 kW, −50%)` |
+| `servico-operacional` | período fechado | `[OPERACIONAL] p12 fechado: produção 41.200 kW, consumo 37.900 kW, saldo +3.300 kW` |
+| `servico-operacional` | telhado recupera | `[OPERACIONAL] T3 voltou ao normal em p9` |
+| `servico-operacional` | fecho fora de ordem / repetido | `[OPERACIONAL] p3 fechado fora de ordem (último p5): excedente e deteção não avançam` / `[OPERACIONAL] p4 já estava fechado; ignorado` |
+| `simulador` | progresso | `[SIMULADOR] reenvio do gateway: T2 p3` / `[SIMULADOR] leitura atrasada: C5 p2, depois do fecho` / `[SIMULADOR] p3 encerrado (32 leituras a tempo)` |
+| `simulador` | no fim | `[SIMULADOR] esperado p12 \| produção 41.200 kW \| consumo 37.900 kW \| saldo +3.300 kW` |
+| todos | ligação e DLQ | `[BROKER] broker indisponível (…); nova tentativa em 4 s` / `[BROKER] mensagem rejeitada para a DLQ (producao.medida): …` |
+
+Os valores em kW aparecem com 3 casas decimais, exceto na linha de anomalia, que usa 2 (como no exemplo); o saldo leva sempre sinal (`+`, `−` com o sinal de menos Unicode, ou nenhum se for 0).
 
 ---
 
@@ -155,6 +163,7 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 ├── docker-compose.yml
 ├── Dockerfile
 ├── requirements.txt
+├── pytest.ini                # pythonpath = . ; testpaths = tests
 ├── .env.example              # MODELO_API_KEY=gsk_... (o .env real não vai para o git)
 ├── .gitignore                # .env, data/, *.db, __pycache__/
 ├── .gitattributes            # * text=auto eol=lf
@@ -169,7 +178,7 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 │   │   ├── idempotencia.py   # processed_events (2.4.2)
 │   │   └── topologia.py      # leitura e validação de config/topologia.json
 │   ├── operacional/
-│   │   ├── main.py           # consome q.operacional; dispatcher por routing key
+│   │   ├── main.py           # ServicoOperacional (dispatcher + handlers) e main(), que consome q.operacional
 │   │   ├── db.py             # esquema SQLite do serviço
 │   │   ├── saldo.py          # 1.4 Saldo
 │   │   ├── excedente.py      # 1.4 Máquina de estados
@@ -195,13 +204,15 @@ Todas as linhas começam com uma etiqueta entre parênteses retos, para se poder
 │   ├── run_evals.py          # --modelo falso | real
 │   ├── casos/                # um ficheiro por caso: cenário + resposta do modelo falso + causa esperada
 │   └── resultados/           # saída da execução com o modelo real (commitada)
-└── tests/
+└── tests/                    # apoio.py (topologia, BD em memória, envelopes) + test_*.py
 ```
 
 **Regras de código para o gerador:**
 
-* **Fronteiras entre serviços.** Um serviço só importa `src/comum` e o seu próprio pacote, nunca o pacote de outro serviço. Não há base de dados partilhada.
+* **Fronteiras entre serviços.** Um serviço só importa `src/common` e o seu próprio pacote, nunca o pacote de outro serviço. Não há base de dados partilhada.
 * **Lógica pura, sem I/O.** A lógica de domínio (`saldo.py`, `excedente.py`, `detecao.py`, `acoes.py`, `regra.py`, `validacao.py`) são funções puras, sem RabbitMQ nem SQLite. Cada *handler* recebe `(ligacao_sqlite, envelope)` e devolve a lista de eventos a pôr no *outbox*. Assim, testes e evals correm sem *broker*.
+* **Handlers e `main.py`.** Os *handlers* de um serviço ficam numa classe em `main.py` (ex.: `ServicoOperacional`), que não importa `pika`; só a função `main()` importa `src.common.broker`. Os testes e os evals usam a classe diretamente. Cada mensagem passa por `outbox.processar_em_transacao` (2.3); as linhas de consola são juntadas durante o *handler* e escritas só depois do `commit`, para uma transação desfeita não deixar linhas na consola.
+* **Mensagens que nunca poderão ser processadas.** Um *handler* lança `MensagemInvalida` (antes do `commit`) quando a mensagem é válida no esquema mas não faz sentido para o serviço: telhado ou casa que não existem na topologia, telhado com o `rua_id` errado, ou um tipo que a fila não trata. A transação é desfeita e a mensagem vai para a DLQ (2.1).
 * **Imports.** Todos os módulos são importados a partir da raiz do repositório (`python -m src.operacional.main`).
 
 #### Como arranca (`docker compose up` + um comando)
@@ -277,9 +288,19 @@ Para demonstrar o F4 (modelo em baixo), basta apontar `MODELO_ENDPOINT` para um 
 3. `periodo.encerrado` N.
 4. As leituras atrasadas de N, já depois do fecho.
 
+* Os reenvios (duplicados) das leituras a tempo vêm **depois de todas** as leituras a tempo de N, com os mesmos dados e `event_id` novo.
+* Se uma origem estiver nos `duplicados` **e** nos `atrasados` do mesmo período, a leitura e o seu reenvio chegam ambos depois do fecho (a segunda fica na auditoria como duplicado).
+* Dentro de cada período, as leituras saem pela ordem da topologia: primeiro os telhados, depois as casas. O ruído é tirado nessa ordem, e os valores são arredondados a 3 casas decimais.
+
 Os períodos sucedem-se sem esperas.
 
 **Geração separada da publicação.** `simulador/gerador.py` tem uma função pura `gerar_eventos(cenario, topologia) -> list[envelope]`, que devolve a sequência acima; `simulador/main.py` só a publica. Os evals e os testes usam `gerar_eventos` diretamente, sem *broker*. No fim, o simulador imprime os saldos esperados de cada período (calculados sem duplicados nem atrasadas), para se compararem com o painel.
+
+**Reprodutibilidade e validação.**
+* `gerar_eventos` devolve sempre exatamente a mesma lista para o mesmo cenário: os valores dependem de `seed`, e os UUID da telemetria vêm de um segundo gerador com semente `ids:{nome}:{seed}` (o nome evita que cenários com a mesma `seed` partilhem `event_id`).
+* `relato_id` = `{nome}-{i}`, onde `i` é a posição do relato no cenário (a partir de 1).
+* O período 0 começa a `2026-06-01T08:00:00Z`; o período N começa 15 min × N depois. `timestamp_medicao` é o fim do período, `timestamp_relato` o meio, e as leituras atrasadas têm `emitido_em` 5 min depois do fim.
+* O cenário é validado (pydantic, `extra="forbid"`) e contra a topologia: origens existentes, períodos dentro do cenário, fatores ≥ 0, `0 ≤ ruido < 1`, e cada relato vem do membro responsável pelo telhado. Um cenário inválido termina o simulador com código 2.
 
 #### Testes (`tests/`)
 
@@ -295,6 +316,9 @@ Os testes correm com `pytest`, com SQLite em memória (`:memory:`) e o modelo fa
 | `test_validacao.py` | Resposta válida; resposta dentro de uma cerca Markdown; não é JSON; campo a mais; causa fora da lista |
 | `test_regra.py` | Cada linha da tabela em 3.4; valores `null` levam a `avaria`; o texto de injeção não muda o resultado |
 | `test_evals.py` | Os evals da 3.7 com o modelo falso |
+| `test_acoes.py` | Cada causa dá a sua ação; o aviso ao membro é o texto fixo, dirigido ao membro responsável; o pedido guarda a justificação para os gestores |
+
+As ajudas comuns (topologia, base de dados em memória, construção de envelopes) estão em `tests/apoio.py`. O `pytest.ini` na raiz põe a raiz do repositório no `pythonpath`, para os testes correrem só com `pytest`.
 
 #### Demonstração dos critérios de aceitação
 
@@ -321,7 +345,9 @@ Todos os eventos são publicados em formato JSON UTF-8 numa única *exchange* du
 | `q.avisos` | `consumidor-avisos` | `excedente.iniciado`, `excedente.terminado` | 1 |
 | `q.painel` | `consumidor-painel` | `saldo.calculado`, `excedente.iniciado`, `excedente.terminado` | 1 |
 
-Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `q.dlq`: uma mensagem que não se consegue processar (ex.: JSON malformado) é rejeitada com `basic_nack(requeue=False)` e vai para a DLQ, em vez de ser reentregue para sempre. Isto vale só para mensagens que **nunca** poderão ser processadas (JSON malformado, esquema ou `versao` inválidos). Para qualquer outro erro inesperado, o processo termina sem fazer `ack`; o Docker reinicia-o (`restart: unless-stopped`) e o RabbitMQ volta a entregar a mensagem.
+Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `q.dlq`: uma mensagem que não se consegue processar (ex.: JSON malformado) é rejeitada com `basic_nack(requeue=False)` e vai para a DLQ, em vez de ser reentregue para sempre. Isto vale só para mensagens que **nunca** poderão ser processadas: JSON malformado, esquema ou `versao` inválidos, `tipo` diferente da *routing key*, ou uma mensagem que o *handler* rejeita com `MensagemInvalida` (1.5). Para qualquer outro erro inesperado, o processo termina sem fazer `ack`; o Docker reinicia-o (`restart: unless-stopped`) e o RabbitMQ volta a entregar a mensagem.
+
+**Todos os processos declaram a topologia inteira.** Ao ligar, cada serviço e o simulador declaram a *exchange*, a DLX, a `q.dlq` e as quatro filas com os seus *bindings* (as declarações são idempotentes). Assim, nenhuma mensagem se perde por o simulador publicar antes de algum consumidor ter arrancado. As mensagens são publicadas com `mandatory=True`: uma mensagem sem fila de destino é um erro do produtor.
 
 **Porque é que a ordem fica garantida:** O *exchange* encaminha cada mensagem para todas as filas no momento da publicação. Assim, em `q.operacional`, as leituras de um período que o simulador publicou antes de `periodo.encerrado` ficam sempre à frente dele na fila; só as leituras que o simulador atrasa de propósito (gateway) chegam depois e são tratadas como atrasadas (2.4.3). Em `q.triagem`, as leituras e relatos do período N entram na fila antes de `producao.anomala` do período N, porque este só é publicado depois de o `servico-operacional` consumir `periodo.encerrado` N. Por robustez, `producao.anomala` leva também consigo a fotografia dos valores usados na deteção (telhado e vizinhos), para que a triagem não dependa de a vista local já ter recebido as leituras desse período.
 
@@ -346,6 +372,7 @@ Todas as filas têm uma *dead-letter exchange* (`bairro_solar.dlx`) e uma fila `
 * `tipo` é igual à *routing key*.
 * `causation_id` é o `event_id` do evento que causou este (`null` nos eventos do simulador). `saldo.calculado`, `excedente.*` e `producao.anomala` apontam para `periodo.encerrado:{N}`; `anomalia.classificada` aponta para `producao.anomala:{telhado_id}:{N}`. Assim se segue uma anomalia de ponta a ponta nos logs.
 * Uma mensagem com `versao` desconhecida, ou que não respeite o esquema, é rejeitada para a DLQ (2.1).
+* O esquema é estrito (`extra="forbid"`, no envelope e em `dados`): períodos ≥ 0, potências ≥ 0, sem `NaN` nem `Infinity` (o `json` do Python aceita-os, e estragariam somas e médias), e todas as datas com fuso horário (`emitido_em`, `timestamp_*`, `inicio`). Em `producao.anomala`, `num_vizinhos` tem de ser igual ao tamanho de `producao_vizinhos`, `media_vizinhos_kw` vai arredondada a 3 casas e `desvio_percentual` a 2.
 
 | Evento (*Routing Key*) | Produtor | Consumidores | Conteúdo (*Payload* JSON) |
 | :--- | :--- | :--- | :--- |
@@ -678,7 +705,7 @@ Cada decisão segue o mesmo formato: o contexto, o que se decidiu, a alternativa
 
 * **Decisão.** `consumidor-avisos` e `consumidor-painel` correm em contentores separados do `servico-operacional`. O enunciado agrupa-os no serviço operacional; o que o critério F2 exige é que tenham filas próprias e sejam independentes.
 * **Alternativa rejeitada:** dois módulos dentro do `servico-operacional`, cada um com a sua fila. Cumpriria o F2, mas uma exceção no painel podia derrubar o processo que calcula o saldo.
-* **O que se perde:** dois contentores a mais no `docker-compose.yml`. O código é muito pequeno (cada um tem um `main.py`) e reutiliza `src/comum`.
+* **O que se perde:** dois contentores a mais no `docker-compose.yml`. O código é muito pequeno (cada um tem um `main.py`) e reutiliza `src/common`.
 
 ### D8 — Topologia como ficheiro de configuração (em vez de um serviço de cadastro)
 
