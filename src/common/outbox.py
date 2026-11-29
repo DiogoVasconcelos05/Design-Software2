@@ -67,8 +67,10 @@ def processar_em_transacao(
     """Passo 1 de 2.3. Devolve `False` se o `event_id` já tinha sido processado (no-op).
 
     Qualquer exceção do `handler` faz `rollback` e é relançada: nada fica gravado e, sem `ack`,
-    o RabbitMQ volta a entregar a mensagem.
+    o RabbitMQ volta a entregar a mensagem. O `handler` nunca faz `commit` nem `rollback`.
     """
+    if con.isolation_level is None:
+        raise ValueError("a ligação SQLite não pode estar em autocommit (isolation_level=None)")
     try:
         if idempotencia.ja_processado(con, envelope.event_id):
             con.rollback()

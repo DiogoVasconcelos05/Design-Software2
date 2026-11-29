@@ -150,7 +150,7 @@ def analisar_topologia(conteudo: str | bytes | dict) -> Topologia:
     try:
         bruto = json.loads(conteudo) if isinstance(conteudo, (str, bytes)) else conteudo
         return Topologia.model_validate(bruto)
-    except json.JSONDecodeError as erro:
+    except (json.JSONDecodeError, UnicodeDecodeError) as erro:
         raise TopologiaInvalida(f"topologia não é JSON válido: {erro}") from erro
     except ValidationError as erro:
         raise TopologiaInvalida(f"topologia inválida: {erro}") from erro
@@ -160,6 +160,6 @@ def carregar_topologia(caminho: str | Path) -> Topologia:
     caminho = Path(caminho)
     try:
         conteudo = caminho.read_text(encoding="utf-8")
-    except OSError as erro:
+    except (OSError, UnicodeDecodeError) as erro:
         raise TopologiaInvalida(f"não foi possível ler {caminho}: {erro}") from erro
     return analisar_topologia(conteudo)

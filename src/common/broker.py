@@ -8,7 +8,8 @@
   `mandatory=True`; `publicar` só volta quando o RabbitMQ confirmou.
 * `correr_consumidor(...)` — `prefetch_count=1`, `ack` manual. Mensagens que nunca poderão ser
   processadas (JSON malformado, esquema/`versao` inválidos, `tipo` ≠ routing key) vão para a DLQ com
-  `basic_nack(requeue=False)`. Qualquer outro erro termina o processo **sem** `ack`: o Docker
+  `basic_nack(requeue=False)`; um *handler* pode também lançar `MensagemInvalida` para o mesmo
+  efeito. Qualquer outro erro termina o processo **sem** `ack`: o Docker
   reinicia-o e o RabbitMQ volta a entregar a mensagem.
 """
 
@@ -194,12 +195,15 @@ def correr_consumidor(
                 raise MensagemInvalida(
                     f"tipo {envelope.tipo!r} diferente da routing key {metodo.routing_key!r}"
                 )
+            # O handler também pode lançar MensagemInvalida (ex.: telhado que não existe na
+            # topologia), desde que o faça antes do commit: a transação é desfeita e a mensagem,
+            # que nunca poderá ser processada, vai para a DLQ em vez de reiniciar o serviço em ciclo.
+            tratar(envelope, contexto)
         except MensagemInvalida as erro:
             print(f"[BROKER] mensagem rejeitada para a DLQ ({metodo.routing_key}): {erro}", flush=True)
             ch.basic_nack(delivery_tag=metodo.delivery_tag, requeue=False)
             return
         # Outro erro qualquer sobe: o processo termina sem ack e o RabbitMQ reentrega (2.1).
-        tratar(envelope, contexto)
         ch.basic_ack(delivery_tag=metodo.delivery_tag)
 
     canal.basic_consume(queue=fila, on_message_callback=_ao_receber, auto_ack=False)

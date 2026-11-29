@@ -11,6 +11,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 
+PROVIDERS = ("openai_compat", "falso")
+
+
 class ConfigInvalida(ValueError):
     """Uma variável de ambiente tem um valor que não se consegue interpretar."""
 
@@ -73,6 +76,9 @@ def carregar_config(servico: str | None = None, env: Mapping[str, str] | None = 
     env = os.environ if env is None else env
     db_omissao = f"/data/{servico}.db" if servico else ""
     api_key = env.get("MODELO_API_KEY", "").strip() or None
+    provider = _texto(env, "MODELO_PROVIDER", "openai_compat")
+    if provider not in PROVIDERS:
+        raise ConfigInvalida(f"MODELO_PROVIDER tem de ser um de {PROVIDERS} (recebido: {provider!r})")
 
     return Config(
         servico=servico,
@@ -82,7 +88,7 @@ def carregar_config(servico: str | None = None, env: Mapping[str, str] | None = 
         db_path=_texto(env, "DB_PATH", db_omissao),
         topologia_path=_texto(env, "TOPOLOGIA_PATH", "config/topologia.json"),
         producao_min_kw=_decimal(env, "PRODUCAO_MIN_KW", 0.1),
-        modelo_provider=_texto(env, "MODELO_PROVIDER", "openai_compat"),
+        modelo_provider=provider,
         modelo_endpoint=_texto(
             env, "MODELO_ENDPOINT", "https://api.groq.com/openai/v1/chat/completions"
         ),

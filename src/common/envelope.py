@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 VERSAO = 1
 
@@ -54,7 +54,8 @@ class MensagemInvalida(ValueError):
 
 
 class _Dados(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # allow_inf_nan=False: o json do Python aceita NaN/Infinity, que estragariam somas e médias.
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
 # --- dados de cada evento (coluna "Conteúdo" da tabela em 2.2) ---------------------------------
@@ -64,7 +65,7 @@ class ConsumoMedido(_Dados):
     casa_id: Id
     periodo: Periodo
     potencia_kw: Potencia
-    timestamp_medicao: datetime
+    timestamp_medicao: AwareDatetime
 
 
 class ProducaoMedida(_Dados):
@@ -72,7 +73,7 @@ class ProducaoMedida(_Dados):
     rua_id: Id
     periodo: Periodo
     potencia_kw: Potencia
-    timestamp_medicao: datetime
+    timestamp_medicao: AwareDatetime
 
 
 class RelatoRecebido(_Dados):
@@ -81,12 +82,12 @@ class RelatoRecebido(_Dados):
     membro_id: Id
     periodo: Periodo
     texto: str
-    timestamp_relato: datetime
+    timestamp_relato: AwareDatetime
 
 
 class PeriodoEncerrado(_Dados):
     periodo: Periodo
-    inicio: datetime
+    inicio: AwareDatetime
 
 
 class SaldoCalculado(_Dados):
@@ -173,7 +174,7 @@ class Envelope(BaseModel):
     tipo: TipoEvento
     versao: Literal[1]
     produtor: str = Field(min_length=1)
-    emitido_em: datetime
+    emitido_em: AwareDatetime
     causation_id: str | None
     dados: Dados
 
