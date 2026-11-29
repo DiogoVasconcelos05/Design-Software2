@@ -1,0 +1,31 @@
+{
+  "nome": "sombra",
+  "seed": 42,
+  "periodos": 8,
+  "producao_base_kw": 3.0,
+  "consumo_base_kw": 0.6,
+  "ruido": 0.05,
+  "consumo": [],
+  "gateway": {
+    "duplicados": [],
+    "atrasados": []
+  },
+  "producao": [
+    {
+      "telhado_id": "T3",
+      "fatores": {
+        "5": 0.5,
+        "6": 0.5,
+        "7": 0.5
+      }
+    }
+  ],
+  "relatos": [
+    {
+      "periodo": 5,
+      "telhado_id": "T3",
+      "membro_id": "M3",
+      "texto": "Montaram um andaime ao lado do prédio."
+    }
+  ]
+}

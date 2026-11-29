@@ -1,0 +1,43 @@
+{
+  "ruas": [
+    {"rua_id": "R1", "telhados": ["T1", "T2", "T3", "T4"]},
+    {"rua_id": "R2", "telhados": ["T5", "T6", "T7", "T8"]},
+    {"rua_id": "R3", "telhados": ["T9", "T10", "T11", "T12"]}
+  ],
+  "telhados": [
+    {"telhado_id": "T1", "rua_id": "R1", "predio_id": "P1", "membro_id": "M1"},
+    {"telhado_id": "T2", "rua_id": "R1", "predio_id": "P1", "membro_id": "M2"},
+    {"telhado_id": "T3", "rua_id": "R1", "predio_id": "P1", "membro_id": "M3"},
+    {"telhado_id": "T4", "rua_id": "R1", "predio_id": "P2", "membro_id": "M4"},
+    {"telhado_id": "T5", "rua_id": "R2", "predio_id": "P2", "membro_id": "M5"},
+    {"telhado_id": "T6", "rua_id": "R2", "predio_id": "P2", "membro_id": "M6"},
+    {"telhado_id": "T7", "rua_id": "R2", "predio_id": "P3", "membro_id": "M7"},
+    {"telhado_id": "T8", "rua_id": "R2", "predio_id": "P3", "membro_id": "M8"},
+    {"telhado_id": "T9", "rua_id": "R3", "predio_id": "P3", "membro_id": "M9"},
+    {"telhado_id": "T10", "rua_id": "R3", "predio_id": "P4", "membro_id": "M10"},
+    {"telhado_id": "T11", "rua_id": "R3", "predio_id": "P4", "membro_id": "M11"},
+    {"telhado_id": "T12", "rua_id": "R3", "predio_id": "P4", "membro_id": "M12"}
+  ],
+  "casas": [
+    {"casa_id": "C1", "predio_id": "P1", "membro_id": "M1"},
+    {"casa_id": "C2", "predio_id": "P1", "membro_id": "M2"},
+    {"casa_id": "C3", "predio_id": "P1", "membro_id": "M3"},
+    {"casa_id": "C4", "predio_id": "P1", "membro_id": "M4"},
+    {"casa_id": "C5", "predio_id": "P1", "membro_id": "M5"},
+    {"casa_id": "C6", "predio_id": "P2", "membro_id": "M6"},
+    {"casa_id": "C7", "predio_id": "P2", "membro_id": "M7"},
+    {"casa_id": "C8", "predio_id": "P2", "membro_id": "M8"},
+    {"casa_id": "C9", "predio_id": "P2", "membro_id": "M9"},
+    {"casa_id": "C10", "predio_id": "P2", "membro_id": "M10"},
+    {"casa_id": "C11", "predio_id": "P3", "membro_id": "M11"},
+    {"casa_id": "C12", "predio_id": "P3", "membro_id": "M12"},
+    {"casa_id": "C13", "predio_id": "P3", "membro_id": "M13"},
+    {"casa_id": "C14", "predio_id": "P3", "membro_id": "M14"},
+    {"casa_id": "C15", "predio_id": "P3", "membro_id": "M15"},
+    {"casa_id": "C16", "predio_id": "P4", "membro_id": "M16"},
+    {"casa_id": "C17", "predio_id": "P4", "membro_id": "M17"},
+    {"casa_id": "C18", "predio_id": "P4", "membro_id": "M18"},
+    {"casa_id": "C19", "predio_id": "P4", "membro_id": "M19"},
+    {"casa_id": "C20", "predio_id": "P4", "membro_id": "M20"}
+  ]
+}

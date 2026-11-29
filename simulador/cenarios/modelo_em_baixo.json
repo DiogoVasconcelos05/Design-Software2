@@ -1,0 +1,24 @@
+{
+  "nome": "modelo_em_baixo",
+  "seed": 42,
+  "periodos": 8,
+  "producao_base_kw": 3.0,
+  "consumo_base_kw": 0.6,
+  "ruido": 0.05,
+  "consumo": [],
+  "gateway": {
+    "duplicados": [],
+    "atrasados": []
+  },
+  "producao": [
+    {
+      "telhado_id": "T3",
+      "fatores": {
+        "5": 0.05,
+        "6": 0.05,
+        "7": 0.05
+      }
+    }
+  ],
+  "relatos": []
+}
