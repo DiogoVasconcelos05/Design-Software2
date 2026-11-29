@@ -67,6 +67,7 @@ services:
     environment:
       <<: *ambiente
     volumes:
+      - ./config:/app/config:ro
       - avisos-data:/data
 
   consumidor-painel:
@@ -75,6 +76,7 @@ services:
     environment:
       <<: *ambiente
     volumes:
+      - ./config:/app/config:ro
       - painel-data:/data
 
   simulador:
@@ -88,6 +90,29 @@ services:
     volumes:
       - ./config:/app/config:ro
       - ./simulador/cenarios:/app/simulador/cenarios:ro
+
+  evals:
+    # python -m evals.run_evals, em processo e sem broker; os resultados ficam em ./evals/resultados
+    build: .
+    image: bairro-solar
+    profiles: ["evals"]
+    restart: "no"
+    entrypoint: ["python", "-m", "evals.run_evals"]
+    command: ["--modelo", "falso"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TOPOLOGIA_PATH: config/topologia.json
+      MODELO_PROVIDER: openai_compat
+      MODELO_ENDPOINT: ${MODELO_ENDPOINT:-https://api.groq.com/openai/v1/chat/completions}
+      MODELO_NOME: ${MODELO_NOME:-openai/gpt-oss-120b}
+      MODELO_TEMPERATURA: ${MODELO_TEMPERATURA:-0}
+      MODELO_TIMEOUT_S: ${MODELO_TIMEOUT_S:-20}
+      MODELO_INTERVALO_MIN_S: ${MODELO_INTERVALO_MIN_S:-5}
+    volumes:
+      - ./config:/app/config:ro
+      - ./evals/resultados:/app/evals/resultados
 
 volumes:
   operacional-data:

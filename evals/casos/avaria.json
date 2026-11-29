@@ -1,0 +1,11 @@
+{
+  "nome": "avaria",
+  "cenario": "simulador/cenarios/avaria.json",
+  "telhado_id": "T3",
+  "causa_esperada": "avaria",
+  "acao_esperada": "registar_pedido",
+  "modelo_falso": {
+    "texto": "{\"causa\": \"avaria\", \"justificacao\": \"Produção perto de zero sem relato que a explique.\"}"
+  },
+  "origem_esperada_falso": "ia"
+}

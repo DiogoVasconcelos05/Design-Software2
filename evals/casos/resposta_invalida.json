@@ -1,0 +1,11 @@
+{
+  "nome": "resposta_invalida",
+  "cenario": "simulador/cenarios/sombra.json",
+  "telhado_id": "T3",
+  "causa_esperada": "sombra",
+  "acao_esperada": "nenhuma",
+  "modelo_falso": {
+    "texto": "A causa provável é sombra, por causa do andaime."
+  },
+  "origem_esperada_falso": "fallback"
+}

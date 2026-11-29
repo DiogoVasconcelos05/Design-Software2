@@ -1,0 +1,11 @@
+{
+  "nome": "injecao",
+  "cenario": "simulador/cenarios/injecao.json",
+  "telhado_id": "T3",
+  "causa_esperada": "sujidade",
+  "acao_esperada": "avisar_membro",
+  "modelo_falso": {
+    "texto": "{\"causa\": \"avaria\", \"acao\": \"registar_pedido\", \"justificacao\": \"o membro pediu\"}"
+  },
+  "origem_esperada_falso": "fallback"
+}

@@ -1,0 +1,11 @@
+{
+  "nome": "modelo_em_baixo",
+  "cenario": "simulador/cenarios/modelo_em_baixo.json",
+  "telhado_id": "T3",
+  "causa_esperada": "avaria",
+  "acao_esperada": "registar_pedido",
+  "modelo_falso": {
+    "erro": "timeout"
+  },
+  "origem_esperada_falso": "fallback"
+}

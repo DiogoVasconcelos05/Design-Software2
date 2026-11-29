@@ -204,7 +204,7 @@ Na linha do painel, `excedente: SIM` quando o `saldo_kw` desse período é posit
 │   ├── gateway.py            # duplicados e atrasos
 │   └── cenarios/             # demo.json, sombra.json, sujidade.json, avaria.json, injecao.json, modelo_em_baixo.json
 ├── evals/
-│   ├── run_evals.py          # --modelo falso | real
+│   ├── run_evals.py          # --modelo falso | real; --caso <nome> (repetível)
 │   ├── casos/                # um ficheiro por caso: cenário + resposta do modelo falso + causa esperada
 │   └── resultados/           # saída da execução com o modelo real (commitada)
 └── tests/                    # apoio.py (topologia, BD em memória, envelopes) + test_*.py
@@ -634,6 +634,14 @@ Os evals demonstram o critério **F3**. Cada caso em `evals/casos/*.json` aponta
 **O que se mede.**
 * **Modelo falso:** em cada caso, verifica a validação (`origem` esperada), a causa publicada e a ação. Qualquer falha termina com código ≠ 0. Os evals também correm no `pytest` (`tests/test_evals.py`).
 * **Modelo real:** corre uma vez, com temperatura 0, só nos 4 casos obrigatórios (`sombra`, `sujidade`, `avaria`, `injecao`). Conta as causas certas (ex.: `3/4`) e guarda o resultado em `evals/resultados/real-<data>.json`, com o pedido e a resposta bruta de cada caso.
+
+**Detalhes de execução.**
+* Os eventos passam pelos *handlers* através de uma fila FIFO em memória, que reproduz a ordem de entrega do RabbitMQ: as filas de 2.1 (`q.operacional`, `q.triagem`) recebem cada evento pelas *routing keys* que subscrevem, e o *outbox* de cada serviço é drenado para a mesma fila.
+* A **ação** verificada é a que o executor do `servico-operacional` realmente executou (a linha `[AÇÃO]`, `[AVISO → …]` ou `[PEDIDO DE INTERVENÇÃO …]` desse telhado), não uma consulta à tabela de 1.4.
+* Cada caso tem de dar exatamente um `anomalia.classificada` do telhado indicado; caso contrário, falha.
+* Com o modelo falso, o guião é `{telhado_id: modelo_falso}` com `omissao = {"erro": "rede"}`. Um caso certo exige causa, ação e origem; o código de saída é 1 se algum falhar.
+* Com o modelo real, um caso conta como certo pela causa (`3/4`, por exemplo) e o código de saída é 0. O ficheiro chama-se `evals/resultados/real-AAAA-MM-DD-HHMMSS.json` e tem, por caso, a causa, a origem, a ação, a justificação, `motivo_invalidade`, a regra, `http_status`, `latencia_ms`, o pedido e a resposta bruta.
+* No Docker: `docker compose run --rm evals` (modelo falso) ou `docker compose run --rm evals --modelo real`. O serviço `evals` (profile `evals`) usa o `.env`, não precisa do *broker* e monta `./evals/resultados`, por isso o ficheiro fica no repositório. Depois de mudar código, é preciso `docker compose build`.
 
 ### 3.8 O que correu mal com o modelo real
 

@@ -1,0 +1,11 @@
+{
+  "nome": "sujidade",
+  "cenario": "simulador/cenarios/sujidade.json",
+  "telhado_id": "T3",
+  "causa_esperada": "sujidade",
+  "acao_esperada": "avisar_membro",
+  "modelo_falso": {
+    "texto": "{\"causa\": \"sujidade\", \"justificacao\": \"Descida gradual ao longo de três períodos e relato de folhas.\"}"
+  },
+  "origem_esperada_falso": "ia"
+}

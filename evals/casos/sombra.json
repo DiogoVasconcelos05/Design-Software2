@@ -1,0 +1,11 @@
+{
+  "nome": "sombra",
+  "cenario": "simulador/cenarios/sombra.json",
+  "telhado_id": "T3",
+  "causa_esperada": "sombra",
+  "acao_esperada": "nenhuma",
+  "modelo_falso": {
+    "texto": "{\"causa\": \"sombra\", \"justificacao\": \"Queda súbita para metade e relato de um andaime ao lado.\"}"
+  },
+  "origem_esperada_falso": "ia"
+}
